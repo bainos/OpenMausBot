@@ -31,26 +31,47 @@
 # subreaper. Chrome keeps its shared memory out of a small /dev/shm by itself
 # (server/browser/chrome/shm.ts).
 
-FROM caddy:2.10.2 AS edge
-# Official Caddy carries a privileged-port file capability. The Cloud home's
-# edge uses the unprivileged 8080, and a plain copy to a fresh inode drops the
-# capability (and the build user's ownership).
-RUN cp /usr/bin/caddy /caddy
+FROM golang:1.27.5 AS edge
+ARG CADDY_COMMIT=e3716ae16d2b12a0a797f2d40e5e0d1b2411dc9f
+ARG CADDY_VERSION=v2.11.8-0.20261219142410-e3716ae16d2b
+RUN GOBIN=/tmp/caddy go install -ldflags "-X github.com/caddyserver/caddy/v2.CustomVersion=${CADDY_VERSION}" github.com/caddyserver/caddy/v2/cmd/caddy@${CADDY_COMMIT}
+# The Cloud home's edge uses the unprivileged 8080, and a plain copy to a fresh
+# inode drops any file capability (and the build user's ownership).
+RUN cp /tmp/caddy/caddy /caddy
 
 # The Cloudflare tunnel's connector, for a Cloud home on a server with no
 # inbound port: the release pinned in scripts/prepare-cloudflared.mjs, checked
 # against its digest and run once on the image's own CPU before it is copied.
-FROM node:24-bookworm-slim AS tunnel
+FROM node:24.24.0-bookworm-slim AS node
+ARG NPM_VERSION=12.2.3
+ARG NPM_TAR_VERSION=8.0.2
+ARG PACOTE_TARBALL=https://codeload.github.com/npm/pacote/tar.gz/b38a5220a17314701be05f2f10590aa82911f9ea
+ARG NODE_GYP_VERSION=13.2.0
+# npm 12.2.3 still bundles tar 7; pacote and node-gyp must move to their tar 8
+# consumers with it, or every later npm install fails while extracting.
+RUN npm install -g --cache /tmp/npm-cache npm@${NPM_VERSION} --no-audit --no-fund \
+ && npm install --prefix /tmp/npm-refresh --cache /tmp/npm-cache --allow-remote=root tar@${NPM_TAR_VERSION} ${PACOTE_TARBALL} node-gyp@${NODE_GYP_VERSION} --no-audit --no-fund \
+ && for package in tar pacote node-gyp; do \
+      rm -rf "/usr/local/lib/node_modules/npm/node_modules/$package" \
+      && cp -a "/tmp/npm-refresh/node_modules/$package" "/usr/local/lib/node_modules/npm/node_modules/$package"; \
+    done \
+ && node -e 'const fs = require("fs"); const file = "/usr/local/lib/node_modules/npm/package.json"; const manifest = JSON.parse(fs.readFileSync(file)); Object.assign(manifest.dependencies, { tar: "8.0.2", pacote: process.env.PACOTE_TARBALL, "node-gyp": "13.2.0" }); fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");' \
+ && test "$(node -p 'require("/usr/local/lib/node_modules/npm/node_modules/tar/package.json").version')" = "${NPM_TAR_VERSION}" \
+ && test "$(node -p 'require("/usr/local/lib/node_modules/npm/node_modules/pacote/node_modules/tar/package.json").version')" = 8.1.10 \
+ && npm --version \
+ && rm -rf /tmp/npm-refresh /tmp/npm-cache /tmp/node-compile-cache
+
+FROM node AS tunnel
 COPY scripts/prepare-cloudflared.mjs /stage/prepare-cloudflared.mjs
 RUN node /stage/prepare-cloudflared.mjs --current --root /stage \
  && cp /stage/dist-native/cloudflared/linux-*/cloudflared /cloudflared
 
 # The JavaScript build is the same for every CPU, so it runs once on the build
 # host's own; only the Data engine's native tree below follows the image's CPU.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS build
+FROM --platform=$BUILDPLATFORM node AS build
 WORKDIR /src
 # pinned to package.json#packageManager; corepack is being removed from Node
-RUN npm install -g pnpm@10.33.0 --no-audit --no-fund
+RUN npm install -g pnpm@12.30.1 --allow-scripts=pnpm --no-audit --no-fund
 # The image never runs Electron, so skip its ~100MB postinstall download.
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -77,21 +98,26 @@ RUN arch=x64 && if [ "$TARGETARCH" = arm64 ]; then arch=arm64; fi \
   && OMB_DUCKDB_ARCH=$arch node scripts/prepare-duckdb.mjs \
   && mv "dist-native/duckdb/linux-$arch" dist-native/duckdb/target && chmod -R go-w dist-native/duckdb
 
-FROM node:24-bookworm-slim AS runtime
-# Install Chrome's Bookworm libraries directly: agent-browser --with-deps
+FROM ubuntu:26.04 AS runtime
+COPY --from=node /usr/local /usr/local
+COPY --from=node /opt/yarn-v1.22.22 /opt/yarn-v1.22.22
+# Install Chrome's libraries directly: agent-browser --with-deps
 # invokes sudo even as root, and this image deliberately does not ship sudo.
 # git + openssh-client: agent CLIs shell out to git, and the VPS desktop reaches
 # servers over ssh; curl backs the healthcheck. tini is
 # the server image's init, and what its launcher falls back to as PID 1.
+# Ubuntu's base includes pebble; the harness does not ship that extra network client.
 RUN apt-get update \
+  && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client tini \
     libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 \
     libxcomposite1 libxcursor1 libxdamage1 libxfixes3 libxi6 libgtk-3-0 \
     libpangocairo-1.0-0 libpango-1.0-0 libatk1.0-0 libcairo-gobject2 \
-    libcairo2 libgdk-pixbuf-2.0-0 libxrender1 libasound2 libfreetype6 \
+    libcairo2 libgdk-pixbuf-2.0-0 libxrender1 libasound2t64 libfreetype6 \
     libfontconfig1 libdbus-1-3 libnss3 libnss3-tools libnspr4 \
-    libatk-bridge2.0-0 libdrm2 libxkbcommon0 libatspi2.0-0 libcups2 \
+    libatk-bridge2.0-0 libdrm2 libxkbcommon0 libatspi2.0-0 libcups2t64 \
     libxshmfence1 libgbm1 fonts-noto-color-emoji fonts-noto-cjk fonts-freefont-ttf \
+  && rm -f /usr/bin/pebble \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --create-home --home-dir /data --shell /bin/bash maus
 # The bots' browser (docs/plans/browser-engine.md): the pinned agent-browser
@@ -101,24 +127,15 @@ ARG AGENT_BROWSER_VERSION=0.39.0
 # `agent-browser install` fetches Chrome for Testing's last-known-good Stable;
 # the publish job passes that version so a Chrome release rebuilds this layer.
 ARG CHROME_CACHE_TAG=""
-# Chrome for Testing has no Linux ARM64 build, so an arm64 image takes
-# Debian's Chromium instead, linked at the same path; the publish job passes
-# its newest bookworm version so a Debian security update rebuilds it too.
 # A browser on a private display reads Chrome's lock-down policy from a folder
-# its own mount namespace covers (server/browser/desktop/policy.ts); Debian's
-# Chromium makes no /etc/chromium/policies, so the image does.
-ARG CHROMIUM_CACHE_TAG=""
+# its own mount namespace covers (server/browser/desktop/policy.ts).
 ARG TARGETARCH
 # The global link must be the native binary for this platform (agent-browser's
 # postinstall points it there); the other platforms' binaries are never run.
-RUN echo "agent-browser ${AGENT_BROWSER_VERSION}, Chrome for Testing ${CHROME_CACHE_TAG:-Stable}, Debian Chromium ${CHROMIUM_CACHE_TAG:-latest}" \
-  && npm install -g --cache /tmp/npm-cache agent-browser@${AGENT_BROWSER_VERSION} --no-audit --no-fund \
-  && if [ "$TARGETARCH" = arm64 ]; then \
-       apt-get update && apt-get install -y --no-install-recommends chromium && rm -rf /var/lib/apt/lists/* \
-       && mkdir -p /opt/openmausbot-browser /etc/chromium/policies && ln -s /usr/lib/chromium/chromium /opt/openmausbot-browser/chrome; \
-     else HOME=/opt/openmausbot-browser agent-browser install \
-       && ln -s /opt/openmausbot-browser/.agent-browser/browsers/chrome-*/chrome /opt/openmausbot-browser/chrome; \
-     fi \
+RUN echo "agent-browser ${AGENT_BROWSER_VERSION}, Chrome for Testing ${CHROME_CACHE_TAG:-Stable}" \
+  && npm install -g --cache /tmp/npm-cache agent-browser@${AGENT_BROWSER_VERSION} --allow-scripts=agent-browser --no-audit --no-fund \
+  && HOME=/opt/openmausbot-browser agent-browser install \
+  && ln -s /opt/openmausbot-browser/.agent-browser/browsers/chrome-*/chrome /opt/openmausbot-browser/chrome \
   && native="$(readlink -f "$(command -v agent-browser)")" \
   && case "$native" in */agent-browser/bin/agent-browser-linux-*) ;; *) echo "agent-browser is not a native binary: $native" >&2; exit 1;; esac \
   && [ "$(head -c 4 "$native")" = "$(printf '\177ELF')" ] \
@@ -156,7 +173,7 @@ ARG TARGETARCH
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 poppler-utils unzip bubblewrap socat tigervnc-standalone-server \
   && rm -rf /var/lib/apt/lists/* \
-  && HOME=/tmp/omb-build-home npm install -g pnpm@10.33.0 --no-audit --no-fund \
+  && HOME=/tmp/omb-build-home npm install -g pnpm@12.30.1 --allow-scripts=pnpm --no-audit --no-fund \
   && uv_arch=x86_64 && if [ "$TARGETARCH" = arm64 ]; then uv_arch=aarch64; fi \
   && mkdir -p /tmp/uv-install \
   && curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_arch}-unknown-linux-gnu.tar.gz" | tar -xz -C /tmp/uv-install --strip-components=1 \

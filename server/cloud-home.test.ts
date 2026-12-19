@@ -450,7 +450,7 @@ it("refuses a fallback CA setting the edge's config would read as more", () => {
 });
 
 // `caddy validate` on the real template with what the launcher writes. Needs a Caddy: OMB_CADDY_BIN or one on the PATH (the
-// image's own 2.10.2 runs the same check at build, in the Dockerfile). Skipped when there is none.
+// image's own Caddy runs the same check at build, in the Dockerfile). Skipped when there is none.
 const caddyBin = process.env.OMB_CADDY_BIN || (spawnSync("caddy", ["version"], { stdio: "ignore" }).status === 0 ? "caddy" : "");
 it.skipIf(!caddyBin)("renders a Caddyfile.tls that Caddy accepts, with Let's Encrypt alone unless the setting is there", () => {
   const dir = directory();
@@ -588,7 +588,7 @@ it("ships an edge and a Fly template that keep the server private", () => {
   expect(image).toContain('OMB_CLOUD_EDGE_CERT_ISSUERS="$(OMB_CLOUD_EDGE_ACME_EMAIL=validate@example.com node --input-type=module -e \'import { edgeCertIssuers } from "/app/dist-server/cloud-home-start.js"; process.stdout.write(edgeCertIssuers(process.env));\')" caddy validate --config /app/cloud/Caddyfile.tls');
   // The bot box (server/bot-box) needs bubblewrap and socat in the image; pnpm is what bots' projects ask for.
   expect(image).toMatch(/apt-get install -y --no-install-recommends [^\n]*\bbubblewrap\b[^\n]*\bsocat\b/);
-  expect(image).toMatch(/npm install -g pnpm@10\.33\.0/);
+  expect(image).toMatch(/npm install -g pnpm@12\.30\.1/);
   expect(image).toContain("bwrap --version && socat -V");
   // uvx, so a connector someone runs with it can come along when they move here (server/cloud-connections.ts).
   expect(image).toMatch(/ARG UV_VERSION=\d+\.\d+\.\d+/);

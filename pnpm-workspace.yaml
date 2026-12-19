@@ -1,4 +1,4 @@
-# pnpm 11 reads allowBuilds, pnpm 10 reads onlyBuiltDependencies — keep both
+# pnpm 11+ reads allowBuilds, pnpm 10 reads onlyBuiltDependencies — keep both
 # so either version runs the postinstalls this project actually needs.
 # A packages list is required for `pnpm list` (electron-builder's collector).
 packages:
@@ -19,6 +19,8 @@ allowBuilds:
   electron: true # postinstall downloads the Electron dist
   esbuild: true # postinstall validates the platform binary
   electron-winstaller: false # unused — Windows builds ship NSIS
+  core-js: false # no native build; its postinstall only prints a funding appeal
+  workerd: false # the harness uses wrangler's local TypeScript checks, not a workerd process
 onlyBuiltDependencies:
   - electron
   - esbuild
