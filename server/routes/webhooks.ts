@@ -12,9 +12,12 @@ export interface WebhookRouteDeps {
   webhooks: WebhookManager;
   ingress: () => { available: boolean; baseUrl: string; error?: string };
   visible: (auth: RequestAuth) => { everything: boolean; bot(id: string): boolean; group(id: string): boolean };
+  grant?: (auth: RequestAuth, webhookId: string, explicitlyEnabled: boolean) => void;
+  validateGrant?: (auth: RequestAuth, webhookId: string, explicitlyEnabled: boolean) => void;
+  revoke?: (webhookId: string) => void;
 }
 
-export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRouteDeps): RouteHandler {
+export function createWebhookRoutes({ webhooks, ingress, visible, grant, validateGrant, revoke }: WebhookRouteDeps): RouteHandler {
   const withCredential = (webhook: { endpointId: string }, secret: string) => {
     const status = ingress();
     return { ingress: status, credential: webhookCredential(status.baseUrl, webhook.endpointId, secret) };
@@ -31,7 +34,9 @@ export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRoute
       // Security: on a Team Cloud an admin may not see another person's own MausBot; a webhook into it is answered
       // exactly as one into a bot that does not exist.
       if (body && typeof body === "object" && !Array.isArray(body) && !webhookVisible(body, visible(auth))) body.botId = randomUUID();
+      validateGrant?.(auth, "pending", Boolean(body && typeof body === "object" && (body as { enabled?: unknown }).enabled === true));
       const created = webhooks.create(body);
+      grant?.(auth, created.webhook.id, Boolean(body && typeof body === "object" && (body as { enabled?: unknown }).enabled === true));
       return json(res, 201, { webhook: created.webhook, ...withCredential(created.webhook, created.secret) });
     }
     const match = path.match(/^\/api\/webhooks\/([\w-]+)(?:\/(rotate|test|address))?$/);
@@ -55,7 +60,11 @@ export function createWebhookRoutes({ webhooks, ingress, visible }: WebhookRoute
       return json(res, 200, { webhook: current.webhook, ...withCredential(current.webhook, current.secret) });
     }
     if (!match[2] && method === "PATCH") {
-      const webhook = webhooks.update(id, await readBody(req));
+      const body = await readBody(req);
+      validateGrant?.(auth, id, Boolean(body && typeof body === "object" && (body as { enabled?: unknown }).enabled === true));
+      const webhook = webhooks.update(id, body);
+      if (webhook && body && typeof body === "object" && ((body as { enabled?: unknown }).enabled === false || (typeof (body as { botId?: unknown }).botId === "string" && (body as { botId?: unknown }).botId !== known?.botId))) revoke?.(id);
+      else if (webhook) grant?.(auth, id, Boolean(body && typeof body === "object" && (body as { enabled?: unknown }).enabled === true));
       return webhook ? json(res, 200, { webhook }) : json(res, 404, { error: "no such webhook" });
     }
     if (!match[2] && method === "DELETE") {

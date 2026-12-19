@@ -175,6 +175,7 @@ export class Controller {
         s3EnvSnapshotRetention: pod.s3EnvSnapshotRetention,
         s3EnvMaxArchiveBytes: pod.s3EnvMaxArchiveBytes,
         s3EnvComputerUid: pod.s3EnvComputerUid,
+        persistenceMode: pod.persistenceMode,
       },
       service: {
         exists: service.exists,
@@ -299,7 +300,7 @@ function isNoOpStatusPatch(desired: { phase?: string; observedGeneration?: numbe
   return true;
 }
 
-async function readPodOrAbsent(
+export async function readPodOrAbsent(
   core: k8s.CoreV1Api,
   name: string,
   namespace: string,
@@ -363,14 +364,14 @@ async function readPodOrAbsent(
       s3EnvPrefix = prefixEnv?.value;
       const regionEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_S3_REGION');
       s3EnvRegion = regionEnv?.value;
-      const syncEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_SYNC_INTERVAL_SECONDS');
+      const syncEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_S3_SYNC_INTERVAL_SECONDS');
       s3EnvSyncIntervalSeconds = syncEnv?.value ? Number(syncEnv.value) : undefined;
-      const retentionEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_SNAPSHOT_RETENTION');
+      const retentionEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_S3_SNAPSHOT_RETENTION');
       s3EnvSnapshotRetention = retentionEnv?.value ? Number(retentionEnv.value) : undefined;
-      const archiveEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_MAX_ARCHIVE_BYTES');
+      const archiveEnv = env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_S3_MAX_ARCHIVE_BYTES');
       s3EnvMaxArchiveBytes = archiveEnv?.value ? Number(archiveEnv.value) : undefined;
-      const uidEnv = env.find((e: { name: string }) => e.name === 'OMB_COMPUTER_UID');
-      s3EnvComputerUid = uidEnv?.value;
+      const uidEnv = env.find((e: { name: string; value?: string; valueFrom?: { fieldRef?: { fieldPath?: string } } }) => e.name === 'OMB_WORKSPACE_S3_COMPUTER_UID');
+      s3EnvComputerUid = uidEnv?.value ?? (uidEnv?.valueFrom?.fieldRef?.fieldPath === 'metadata.uid' ? meta?.uid : undefined);
     }
     runtimeClassName = pod.spec?.runtimeClassName;
     serviceAccountName = pod.spec?.serviceAccountName;
