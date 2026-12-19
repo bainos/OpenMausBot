@@ -16,7 +16,7 @@ const startScript = readFileSync(resolve(__dirname, "start-computer-gateway.sh")
 
 describe("Containerfile pins match server/container-computer.ts", () => {
   it("uses the same base image digest", () => {
-    const digest = "sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b";
+    const digest = "sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba";
     assert.ok(containerfile.includes(digest), "base image digest must be present in Containerfile");
     assert.ok(serverComputer.includes(digest), "base image digest must be present in server source");
   });
@@ -143,13 +143,13 @@ describe("Containerfile pins match server/container-computer.ts", () => {
   it("has all four labels with correct values", () => {
     assert.ok(containerfile.includes('com.openmausbot.local-vm="1"'), "Containerfile must have local-vm label");
     assert.ok(containerfile.includes('com.openmausbot.cua-driver="0.37.0"'), "Containerfile must have driver label");
-    assert.ok(containerfile.includes('com.openmausbot.cua-base="sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b"'), "Containerfile must have base label");
-    assert.ok(containerfile.includes('com.openmausbot.image-layer="10"'), "Containerfile must have layer label");
+    assert.ok(containerfile.includes('com.openmausbot.cua-base="sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba"'), "Containerfile must have base label");
+    assert.ok(containerfile.includes('com.openmausbot.image-layer="11"'), "Containerfile must have layer label");
     assert.ok(serverComputer.includes('MANAGED_LABEL = "com.openmausbot.local-vm"'), "server must define local-vm label");
     assert.ok(serverComputer.includes('DRIVER_LABEL = "com.openmausbot.cua-driver"'), "server must define driver label");
     assert.ok(serverComputer.includes('BASE_IMAGE_LABEL = "com.openmausbot.cua-base"'), "server must define base label");
     assert.ok(serverComputer.includes('IMAGE_LAYER_LABEL = "com.openmausbot.image-layer"'), "server must define layer label");
-    assert.ok(serverComputer.includes('IMAGE_LAYER_VERSION = "10"'), "server must define layer version 10");
+    assert.ok(serverComputer.includes('IMAGE_LAYER_VERSION = "11"'), "server must define layer version 10");
   });
 });
 
@@ -164,7 +164,7 @@ describe("Gateway additions", () => {
     assert.ok(containerfile.includes("test \"$(/opt/venv/bin/python --version)\" = 'Python 3.13.18'"));
     assert.ok(containerfile.includes("test \"$(firefox-esr --version)\" = 'Mozilla Firefox 153.9.0esr'"));
     assert.ok(containerfile.includes("Xtigervnc -version 2>&1 | grep -F 'Xvnc TigerVNC 1.16.2'"));
-    assert.ok(containerfile.includes("test \"$(dpkg-query -W -f='${Version}' libbrotli1)\" = '1.0.9-2+deb12u1'"));
+    assert.ok(containerfile.includes("test \"$(dpkg-query -W -f='${Version}' libbrotli1)\" = '1.1.0-2+deb13u1'"));
   });
 
   it("uses SHA-256-verified TigerVNC packages for both gateway architectures", () => {

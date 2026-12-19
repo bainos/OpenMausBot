@@ -50,14 +50,14 @@ export type CommandRunner = (
 ) => Promise<{ stdout: string }>;
 
 export const CUA_DRIVER_VERSION = "0.37.0";
-export const BASE_IMAGE_REPOSITORY = "docker.io/trycua/xfce-cua";
-// Official multi-architecture Cua XFCE 0.1.0 manifest (amd64 + arm64).
-export const BASE_IMAGE_DIGEST = "sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b";
+export const BASE_IMAGE_REPOSITORY = "620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot/gateway-base";
+// CUA's maintained XFCE Dockerfile on Debian 13 (amd64 + arm64).
+export const BASE_IMAGE_DIGEST = "sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba";
 export const BASE_IMAGE = `${BASE_IMAGE_REPOSITORY}@${BASE_IMAGE_DIGEST}`;
 // localhost/ is explicit: Podman prepends it to unqualified build tags and may then resolve the name on Docker Hub.
 // Image and container labels, not this mutable tag, decide compatibility.
 export const IMAGE_REPOSITORY = "localhost/openmausbot/cua-local-vm";
-export const IMAGE_LAYER_VERSION = "10";
+export const IMAGE_LAYER_VERSION = "11";
 export const IMAGE_LAYER_LABEL = "com.openmausbot.image-layer";
 export const IMAGE = `${IMAGE_REPOSITORY}:driver-${CUA_DRIVER_VERSION}-v${IMAGE_LAYER_VERSION}`;
 export const CONTAINER = "openmausbot-computer";

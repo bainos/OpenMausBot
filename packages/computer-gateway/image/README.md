@@ -5,7 +5,14 @@ the OpenMausBot Computer Gateway.
 
 ## Build
 
-Build from the repository root:
+The gateway uses CUA's maintained XFCE Dockerfile on Debian 13. Build and publish the multi-architecture base before referencing its immutable digest in `Containerfile` and `server/container-computer.ts`:
+
+```bash
+docker build -f packages/computer-gateway/image/cua-base/Containerfile \
+  -t openmausbot/gateway-base packages/computer-gateway/image/cua-base
+```
+
+Build the gateway from the repository root:
 
 ```bash
 docker build -f packages/computer-gateway/image/Containerfile \

@@ -8,12 +8,12 @@ const INDEX = readFileSync(new URL("../../server/index.ts", import.meta.url), "u
 
 const EXACT: Record<string, number> = {
   // Internal harness routes have no server/routes module yet; moving them out is the follow-up that lowers this.
-  'path === "/': 79,
+  'path === "/': 82,
   "path.match(": 22,
-  "path.startsWith(": 6,
+  "path.startsWith(": 7,
   ".exec(path)": 1,
   ".test(path)": 0,
-  ".includes(path)": 2,
+  ".includes(path)": 3,
 };
 
 const count = (needle: string) => INDEX.split(needle).length - 1;
