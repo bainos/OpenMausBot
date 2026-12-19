@@ -1,0 +1,26 @@
+FROM moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+ARG TARGETARCH
+ARG ECR_HELPER_VERSION=0.12.0
+ARG ECR_HELPER_SHA256_AMD64=REQUIRED_UPSTREAM_AMD64_SHA256
+ARG ECR_HELPER_SHA256_ARM64=REQUIRED_UPSTREAM_ARM64_SHA256
+
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) helper_sha="$ECR_HELPER_SHA256_AMD64" ;; \
+      arm64) helper_sha="$ECR_HELPER_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    case "$helper_sha" in \
+      REQUIRED_UPSTREAM_*|*[!0-9a-f]*) echo "verified upstream ECR helper SHA256 is required" >&2; exit 1 ;; \
+    esac; \
+    test "${#helper_sha}" -eq 64; \
+    wget -q -O /usr/local/bin/docker-credential-ecr-login \
+      "https://github.com/awslabs/amazon-ecr-credential-helper/releases/download/v${ECR_HELPER_VERSION}/docker-credential-ecr-login-linux-${TARGETARCH}"; \
+    echo "$helper_sha  /usr/local/bin/docker-credential-ecr-login" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/docker-credential-ecr-login; \
+    mkdir -p /root/.docker; \
+    printf '%s\n' '{"credsStore":"ecr-login"}' > /root/.docker/config.json; \
+    docker-credential-ecr-login version
+
+ENV AWS_REGION=us-east-1

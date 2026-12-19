@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openmausbot-builder-amd64
+  namespace: jacopo-binosi
+  labels:
+    app: openmausbot-builder
+    mxm.buildkit/arch: amd64
+    mxm.owner: jacopo.binosi_musixmatch.com
+    mxm.product: openmausbot
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openmausbot-builder
+      mxm.buildkit/arch: amd64
+  template:
+    metadata:
+      annotations:
+        mxm.kubernetes/node-arch: amd64
+        mxm.kubernetes/node-pool: app-batch
+      labels:
+        app: openmausbot-builder
+        mxm.buildkit/arch: amd64
+    spec:
+      serviceAccountName: mxm-tf-syst-openmausbot-builder-dev
+      automountServiceAccountToken: true
+      containers:
+        - name: buildkitd
+          image: moby/buildkit
+          imagePullPolicy: IfNotPresent
+          readinessProbe:
+            exec:
+              command: ["buildctl", "debug", "workers"]
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          securityContext:
+            privileged: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openmausbot-builder-arm64
+  namespace: jacopo-binosi
+  labels:
+    app: openmausbot-builder
+    mxm.buildkit/arch: arm64
+    mxm.owner: jacopo.binosi_musixmatch.com
+    mxm.product: openmausbot
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openmausbot-builder
+      mxm.buildkit/arch: arm64
+  template:
+    metadata:
+      annotations:
+        mxm.kubernetes/node-arch: arm64
+        mxm.kubernetes/node-pool: app-batch
+      labels:
+        app: openmausbot-builder
+        mxm.buildkit/arch: arm64
+    spec:
+      serviceAccountName: mxm-tf-syst-openmausbot-builder-dev
+      automountServiceAccountToken: true
+      containers:
+        - name: buildkitd
+          image: moby/buildkit
+          imagePullPolicy: IfNotPresent
+          readinessProbe:
+            exec:
+              command: ["buildctl", "debug", "workers"]
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          securityContext:
+            privileged: true
