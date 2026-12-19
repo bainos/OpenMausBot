@@ -5,19 +5,106 @@
 #     -t openmausbot/cua-computer-gateway .
 
 # ---- Build stage: produce a Node binary and shared library for the Cua image ----
-FROM node:24.15.0-bookworm-slim AS node-build
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node-build
 # The Cua base image (Debian bookworm) is ABI-compatible with this glibc.
 RUN cp /usr/local/bin/node /opt/node
-WORKDIR /app
+WORKDIR /opt/gateway
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/computer-gateway/package.json ./packages/computer-gateway/
-RUN pnpm install --frozen-lockfile --ignore-scripts --prod --filter @openmausbot/computer-gateway
+COPY packages/computer-gateway/package.json packages/computer-gateway/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts --prod
+
+FROM python:3.13.18-bookworm@sha256:fde2524821fe198b3faf538f9857a50f511601eca65d8a2fa1517dc0565aa25f AS python-build
+
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS ffmpeg-build
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential ca-certificates curl xz-utils pkg-config nasm libx264-dev libxcb1-dev zlib1g-dev; \
+    curl -fsSL 'https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz' -o /tmp/ffmpeg.tar.xz; \
+    echo '8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac  /tmp/ffmpeg.tar.xz' | sha256sum -c -; \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /tmp; \
+    cd /tmp/ffmpeg-8.1.4; \
+    ./configure \
+      --prefix=/opt/ffmpeg \
+      --disable-debug \
+      --disable-doc \
+      --disable-ffplay \
+      --disable-ffprobe \
+      --disable-autodetect \
+      --disable-network \
+      --disable-shared \
+      --enable-static \
+      --enable-gpl \
+      --enable-libx264 \
+      --enable-libxcb \
+      --enable-demuxer=x11grab \
+      --enable-zlib \
+      --enable-protocol=file \
+      --enable-muxer=mp4 \
+      --enable-encoder=libx264 \
+      --enable-filter=scale \
+      --enable-filter=format \
+      --enable-filter=fps; \
+    make -j2; \
+    make install; \
+    install -D -m 0644 COPYING.GPLv2 /opt/ffmpeg/licenses/COPYING.GPLv2; \
+    install -D -m 0644 LICENSE.md /opt/ffmpeg/licenses/LICENSE.md; \
+    /opt/ffmpeg/bin/ffmpeg -version; \
+    /opt/ffmpeg/bin/ffmpeg -hide_banner -devices 2>&1 | grep -F ' x11grab'; \
+    /opt/ffmpeg/bin/ffmpeg -hide_banner -encoders 2>&1 | grep -F ' libx264'; \
+    /opt/ffmpeg/bin/ffmpeg -hide_banner -muxers 2>&1 | grep -F ' mp4'; \
+    ! ldd /opt/ffmpeg/bin/ffmpeg | grep -E 'libmbed|libcjson|libcurl|libxml2|libavformat|libavdevice'
+
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS tigervnc-build
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) tiger_sha='eafae4d6d8dfc3fd3d2a3e892bf9d3c707fc6a392a15c1876e03a03fcdb12881' ;; \
+      arm64) tiger_sha='7f83bcd7ad9219398cdb834d98bda30a21920a969289feff54b9acedfcf6102d' ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /opt/packages; \
+    curl -fsSL "https://sourceforge.net/projects/tigervnc/files/stable/1.16.2/ubuntu-22.04LTS/$arch/tigervncserver_1.16.2-1ubuntu1_$arch.deb/download" -o /opt/packages/tigervncserver.deb; \
+    echo "$tiger_sha  /opt/packages/tigervncserver.deb" | sha256sum -c -; \
+    cd /opt/packages; \
+    apt-get download libjpeg8 libjpeg-turbo8; \
+    rm -rf /var/lib/apt/lists/*
+
+FROM docker.io/trycua/xfce-cua@sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b AS vnc-frontend
+RUN mkdir -p /opt/vnc-frontend && cp /usr/bin/tigervncserver /opt/vnc-frontend/vncserver-frontend && cp -a /usr/share/perl5/TigerVNC /opt/vnc-frontend/TigerVNC
 
 # ---- Cua base stage: driver, fonts, workspace, supervisor ----
-FROM docker.io/trycua/xfce-cua@sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b AS cua-base
+FROM 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot/gateway-base@sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba AS cua-base
 USER root
 
+COPY --from=python-build /usr/local/bin/python3.13 /usr/local/bin/python3.13
+COPY --from=python-build /usr/local/lib/libpython3.13.so.1.0 /usr/local/lib/libpython3.13.so.1.0
+COPY --from=python-build /usr/local/lib/python3.13 /usr/local/lib/python3.13
+COPY --from=python-build /usr/local/include/python3.13 /usr/local/include/python3.13
+COPY --from=tigervnc-build /opt/packages /tmp/openmausbot-security-packages
+COPY --from=vnc-frontend /opt/vnc-frontend /tmp/openmausbot-security-packages
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends firefox-esr libbrotli1 libxcvt0; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y; \
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y tigervnc-standalone-server tigervnc-tools tigervnc-common; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/openmausbot-security-packages/libjpeg8_*.deb /tmp/openmausbot-security-packages/libjpeg-turbo8_*.deb /tmp/openmausbot-security-packages/tigervncserver.deb; \
+    install -m 0755 /tmp/openmausbot-security-packages/vncserver-frontend /usr/bin/vncserver; \
+    cp -a /tmp/openmausbot-security-packages/TigerVNC /usr/share/perl5/TigerVNC; \
+    sed -i 's/^version = 3\.13\..*/version = 3.13.18/' /opt/venv/pyvenv.cfg; \
+    test "$(python3 --version)" = 'Python 3.13.18'; \
+    test "$(/opt/venv/bin/python --version)" = 'Python 3.13.18'; \
+    rm -rf /usr/local/lib/python3.13/site-packages/pip /usr/local/lib/python3.13/site-packages/pip-*.dist-info; \
+    /opt/venv/bin/python -m pip install --no-cache-dir pip==26.3.1 setuptools==84.1.0 urllib3==2.8.0 msgpack==1.2.3; \
+    /opt/venv/bin/python -m pip check; \
+    firefox-esr --version; \
+    test "$(firefox-esr --version)" = 'Mozilla Firefox 153.9.0esr'; \
+    Xtigervnc -version 2>&1 | grep -F 'Xvnc TigerVNC 1.16.2'; \
+    test "$(dpkg-query -W -f='${Version}' libbrotli1)" = '1.1.0-2+deb13u1'; \
+    rm -rf /tmp/openmausbot-security-packages /var/lib/apt/lists/*
+
+# Ubuntu's TigerVNC 1.16 frontend accepts only a display; CUA passes the legacy options, so its Perl frontend drives the 1.16.2 server.
 # Cua Driver 0.37.0 — architecture-selected, SHA-256 verified, zero-byte OpenSSL guard.
 RUN set -eux; \
     arch="$(uname -m)"; \
@@ -145,17 +232,23 @@ RUN printf '%s\n' \
 # ---- Final stage: Cua base + Node + Gateway ----
 FROM cua-base
 
+ENV PYTHON_VERSION=3.13.18 \
+    PYTHON_SHA256=abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68
+
 # Copy Node binary from the build stage (Node 24 is statically linked)
 COPY --from=node-build /opt/node /usr/local/bin/node
+RUN test "$(node --version)" = 'v24.24.0'
 
 # Copy gateway source and production dependencies from the build context
 COPY packages/computer-gateway/src /opt/openmausbot/packages/computer-gateway/src
-COPY --from=node-build /app/node_modules /opt/openmausbot/node_modules
-COPY --from=node-build /app/packages/computer-gateway/node_modules /opt/openmausbot/packages/computer-gateway/node_modules
+COPY --from=node-build /opt/gateway/node_modules /opt/openmausbot/packages/computer-gateway/node_modules
 
 # Gateway startup script
 COPY packages/computer-gateway/image/start-computer-gateway.sh /usr/local/bin/start-openmausbot-computer-gateway.sh
 RUN chmod 0755 /usr/local/bin/start-openmausbot-computer-gateway.sh
+
+COPY --from=ffmpeg-build /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg-build /opt/ffmpeg/licenses /usr/local/share/licenses/ffmpeg
 
 # Supervisor config for gateway
 RUN printf '%s\n' \
@@ -171,9 +264,31 @@ RUN printf '%s\n' \
       'priority=40' \
       >> /etc/supervisor/supervisord.conf
 
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libfile-readbackwards-perl libx264-164; \
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y ffmpeg curl; \
+    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge; \
+    SUDO_FORCE_REMOVE=yes dpkg --purge --force-depends sudo nodejs libnode115 node-undici node-acorn node-balanced-match node-brace-expansion node-cjs-module-lexer node-corepack node-minimatch node-xtend; \
+    rm -f /etc/sudoers.d/cua; \
+    rm -rf /var/lib/apt/lists/*; \
+    ! command -v ffprobe; \
+    ! command -v curl; \
+    ! command -v sudo; \
+    for package in libmbedcrypto16 libcjson1 libcurl4t64 node-brace-expansion node-minimatch; do \
+      if dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null | grep -q '^ii'; then echo "unexpected package: $package" >&2; exit 1; fi; \
+    done; \
+    ffmpeg -version; \
+    ffmpeg -hide_banner -devices 2>&1 | grep -F ' x11grab'; \
+    ffmpeg -hide_banner -encoders 2>&1 | grep -F ' libx264'; \
+    ffmpeg -hide_banner -muxers 2>&1 | grep -F ' mp4'
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
+  CMD /opt/venv/bin/python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.environ["NOVNC_PORT"] + "/vnc.html", timeout=3).read(1)' || exit 1
+
 EXPOSE 8787
 
 LABEL com.openmausbot.local-vm="1" \
       com.openmausbot.cua-driver="0.37.0" \
-      com.openmausbot.cua-base="sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b" \
-      com.openmausbot.image-layer="10"
+      com.openmausbot.cua-base="sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba" \
+      com.openmausbot.image-layer="12"

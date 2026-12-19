@@ -10,13 +10,14 @@ const ROOT = resolve(__dirname, "../../..");
 // Read the Containerfile and server source as text — never import server config.
 const containerfile = readFileSync(resolve(__dirname, "Containerfile"), "utf8");
 const serverComputer = readFileSync(resolve(ROOT, "server/container-computer.ts"), "utf8");
+const serverImageSecurity = readFileSync(resolve(ROOT, "server/container-image-security.ts"), "utf8");
 const serverWorkspace = readFileSync(resolve(ROOT, "server/container-workspace.ts"), "utf8");
 const readme = readFileSync(resolve(__dirname, "README.md"), "utf8");
 const startScript = readFileSync(resolve(__dirname, "start-computer-gateway.sh"), "utf8");
 
 describe("Containerfile pins match server/container-computer.ts", () => {
   it("uses the same base image digest", () => {
-    const digest = "sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b";
+    const digest = "sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba";
     assert.ok(containerfile.includes(digest), "base image digest must be present in Containerfile");
     assert.ok(serverComputer.includes(digest), "base image digest must be present in server source");
   });
@@ -31,8 +32,8 @@ describe("Containerfile pins match server/container-computer.ts", () => {
     const sha = "e530ee36226d99516ef7ec696ba31d516e487ae5e5effdd5e2610c56af3eee19";
     assert.ok(containerfile.includes(url), "x86_64 wheel URL must match");
     assert.ok(containerfile.includes(sha), "x86_64 wheel SHA256 must match");
-    assert.ok(serverComputer.includes(url), "server x86_64 wheel URL must match");
-    assert.ok(serverComputer.includes(sha), "server x86_64 wheel SHA256 must match");
+    assert.ok(serverImageSecurity.includes(url), "server x86_64 wheel URL must match");
+    assert.ok(serverImageSecurity.includes(sha), "server x86_64 wheel SHA256 must match");
   });
 
   it("uses the same aarch64 wheel URL and SHA256", () => {
@@ -40,8 +41,8 @@ describe("Containerfile pins match server/container-computer.ts", () => {
     const sha = "1a0103fd7fa5e9d51ee3ce26d502eb4187702282b3f4bcf1e9c09c6ce9f9d558";
     assert.ok(containerfile.includes(url), "aarch64 wheel URL must match");
     assert.ok(containerfile.includes(sha), "aarch64 wheel SHA256 must match");
-    assert.ok(serverComputer.includes(url), "server aarch64 wheel URL must match");
-    assert.ok(serverComputer.includes(sha), "server aarch64 wheel SHA256 must match");
+    assert.ok(serverImageSecurity.includes(url), "server aarch64 wheel URL must match");
+    assert.ok(serverImageSecurity.includes(sha), "server aarch64 wheel SHA256 must match");
   });
 
   it("has the zero-byte OpenSSL lib check", () => {
@@ -143,19 +144,64 @@ describe("Containerfile pins match server/container-computer.ts", () => {
   it("has all four labels with correct values", () => {
     assert.ok(containerfile.includes('com.openmausbot.local-vm="1"'), "Containerfile must have local-vm label");
     assert.ok(containerfile.includes('com.openmausbot.cua-driver="0.37.0"'), "Containerfile must have driver label");
-    assert.ok(containerfile.includes('com.openmausbot.cua-base="sha256:274eb636f5cf3fc58f705916ee72b7a701270b3877369d08533a385c5325be9b"'), "Containerfile must have base label");
-    assert.ok(containerfile.includes('com.openmausbot.image-layer="10"'), "Containerfile must have layer label");
+    assert.ok(containerfile.includes('com.openmausbot.cua-base="sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba"'), "Containerfile must have base label");
+    assert.ok(containerfile.includes('com.openmausbot.image-layer="12"'), "Containerfile must have layer label");
     assert.ok(serverComputer.includes('MANAGED_LABEL = "com.openmausbot.local-vm"'), "server must define local-vm label");
     assert.ok(serverComputer.includes('DRIVER_LABEL = "com.openmausbot.cua-driver"'), "server must define driver label");
     assert.ok(serverComputer.includes('BASE_IMAGE_LABEL = "com.openmausbot.cua-base"'), "server must define base label");
     assert.ok(serverComputer.includes('IMAGE_LAYER_LABEL = "com.openmausbot.image-layer"'), "server must define layer label");
-    assert.ok(serverComputer.includes('IMAGE_LAYER_VERSION = "10"'), "server must define layer version 10");
+    assert.ok(serverComputer.includes('IMAGE_LAYER_VERSION = "12"'), "server must define layer version 12");
   });
 });
 
 describe("Gateway additions", () => {
-  it("uses Node 24.15.0-bookworm-slim build stage", () => {
-    assert.ok(containerfile.includes("node:24.15.0-bookworm-slim"), "Containerfile must use Node 24.15.0-bookworm-slim");
+  it("uses the digest-pinned Node 24.24.0-bookworm-slim build stage", () => {
+    assert.ok(containerfile.includes("node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"), "Containerfile must use the reviewed Node 24.24.0 image");
+    assert.ok(containerfile.includes("test \"$(node --version)\" = 'v24.24.0'"), "final image must assert Node 24.24.0");
+  });
+
+  it("refreshes the CUA runtime security floors", () => {
+    assert.ok(containerfile.includes("python:3.13.18-bookworm@sha256:fde2524821fe198b3faf538f9857a50f511601eca65d8a2fa1517dc0565aa25f"));
+    assert.ok(containerfile.includes("test \"$(/opt/venv/bin/python --version)\" = 'Python 3.13.18'"));
+    assert.ok(containerfile.includes("test \"$(firefox-esr --version)\" = 'Mozilla Firefox 153.9.0esr'"));
+    assert.ok(containerfile.includes("Xtigervnc -version 2>&1 | grep -F 'Xvnc TigerVNC 1.16.2'"));
+    assert.ok(containerfile.includes("test \"$(dpkg-query -W -f='${Version}' libbrotli1)\" = '1.1.0-2+deb13u1'"));
+  });
+
+  it("builds a pinned minimal FFmpeg for CUA X11 recording", () => {
+    for (const source of [containerfile, serverImageSecurity]) {
+      assert.ok(source.includes("debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS ffmpeg-build"));
+      assert.ok(source.includes("https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz"));
+      assert.ok(source.includes("8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"));
+      assert.ok(source.includes("--disable-network"));
+      assert.ok(source.includes("--disable-autodetect"));
+      assert.ok(source.includes("--enable-demuxer=x11grab"));
+      assert.ok(source.includes("--enable-muxer=mp4"));
+      assert.ok(source.includes("--enable-encoder=libx264"));
+    }
+    for (const source of [containerfile, serverComputer]) {
+      assert.ok(source.includes("COPY --from=ffmpeg-build /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg"));
+    }
+  });
+
+  it("removes unused vulnerable packages and passwordless root from the runtime", () => {
+    for (const source of [containerfile, serverImageSecurity]) {
+      assert.ok(source.includes("apt-get purge -y ffmpeg curl"));
+      assert.ok(source.includes("apt-get autoremove -y --purge"));
+      assert.ok(source.includes("SUDO_FORCE_REMOVE=yes dpkg --purge --force-depends sudo"));
+      assert.ok(source.includes("node-brace-expansion"));
+      assert.ok(source.includes("node-minimatch"));
+      assert.ok(source.includes("rm -f /etc/sudoers.d/cua"));
+      assert.ok(source.includes("libfile-readbackwards-perl libx264-164"), "VNC frontend and minimal FFmpeg runtime dependencies must survive autoremove");
+      assert.ok(source.includes("urllib.request.urlopen"), "healthcheck must not need curl");
+    }
+  });
+
+  it("uses SHA-256-verified TigerVNC packages for both gateway architectures", () => {
+    assert.ok(containerfile.includes("eafae4d6d8dfc3fd3d2a3e892bf9d3c707fc6a392a15c1876e03a03fcdb12881"));
+    assert.ok(containerfile.includes("7f83bcd7ad9219398cdb834d98bda30a21920a969289feff54b9acedfcf6102d"));
+    assert.ok(containerfile.includes("tigervncserver_1.16.2-1ubuntu1_$arch.deb"));
+    assert.ok(containerfile.includes("install -m 0755 /tmp/openmausbot-security-packages/vncserver-frontend /usr/bin/vncserver"), "CUA's argument-compatible vncserver frontend must remain available");
   });
 
   it("does NOT call the build stage 'static'", () => {
@@ -171,7 +217,7 @@ describe("Gateway additions", () => {
   });
 
   it("copies gateway source from packages/computer-gateway/src", () => {
-    assert.ok(containerfile.includes("COPY packages/computer-gateway/src /opt/openmausbot/computer-gateway/src"), "Containerfile must copy gateway source");
+    assert.ok(containerfile.includes("COPY packages/computer-gateway/src /opt/openmausbot/packages/computer-gateway/src"), "Containerfile must copy gateway source");
   });
 
   it("has start-computer-gateway.sh with node --experimental-strip-types", () => {
@@ -209,8 +255,10 @@ describe("Gateway additions", () => {
   it("installs locked production dependencies without copying server code", () => {
     assert.ok(!containerfile.includes("COPY server/"), "Containerfile must not COPY from server/");
     assert.ok(containerfile.includes("--frozen-lockfile"), "dependency install must use the lockfile");
-    assert.ok(containerfile.includes("--prod --filter @openmausbot/computer-gateway"), "only gateway production dependencies are installed");
-    assert.ok(containerfile.includes("/opt/openmausbot/packages/computer-gateway/node_modules"), "runtime includes gateway dependencies with workspace-relative links intact");
+    assert.ok(containerfile.includes("COPY packages/computer-gateway/package.json packages/computer-gateway/pnpm-lock.yaml ./"), "standalone gateway lockfile is installed");
+    assert.ok(containerfile.includes("--frozen-lockfile --ignore-scripts --prod"), "only gateway production dependencies are installed");
+    assert.ok(containerfile.includes("COPY --from=node-build /opt/gateway/node_modules /opt/openmausbot/packages/computer-gateway/node_modules"), "runtime includes only the isolated gateway dependency graph");
+    assert.ok(!containerfile.includes("/opt/openmausbot/node_modules"), "root application dependencies must not enter the gateway image");
   });
 });
 
