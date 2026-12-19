@@ -220,6 +220,10 @@ process.stdin.on('data', (chunk) => {
   try {
     const msg = JSON.parse(line);
     if (msg.method === 'tools/call' && msg.params?.name === 'get_desktop_state') {
+      if (msg.params?._meta?.['io.modelcontextprotocol/protocolVersion'] !== '2026-07-28' || !msg.params?._meta?.['io.modelcontextprotocol/clientCapabilities']) {
+        process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,error:{code:-32602,message:'Missing required per-request MCP metadata'}}) + '\\n');
+        return;
+      }
       const png = Buffer.from([
         0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,
         0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52,
@@ -597,7 +601,7 @@ describe("computer-gateway", () => {
       await jpegHandle.close();
     });
 
-    it("rejects multiple content items", async () => {
+    it("selects the image from multiple content items", async () => {
       const multiHandle = createGateway({
         tokenSha256: TOKEN_SHA256,
         port: 0,
@@ -612,8 +616,11 @@ describe("computer-gateway", () => {
       const multiPort = addr && typeof addr === "object" ? addr.port : 0;
       const multiUrl = `http://127.0.0.1:${multiPort}`;
 
-      const res = await httpPost(`${multiUrl}/v1/screenshot`, "", "application/json", TOKEN);
-      assert.equal(res.status, 502);
+      const res = await httpPostBinary(`${multiUrl}/v1/screenshot`, "", TOKEN);
+      assert.equal(res.status, 200);
+      assert.match(res.headers["content-type"] ?? "", /image\/png/);
+      assert.equal(res.body[0], 0x89);
+      assert.equal(res.body[1], 0x50);
       await multiHandle.close();
     });
 

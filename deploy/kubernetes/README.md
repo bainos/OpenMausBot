@@ -41,6 +41,17 @@ helm install my-omb ./deploy/kubernetes \
 | `image.digest` | `""` | Server image digest (e.g. `sha256:abc...`). When set, takes precedence over `tag` and produces `repository@digest` |
 | `image.pullPolicy` | `IfNotPresent` | Image pull policy |
 | `publicURL` | `""` (required) | Public HTTPS origin for pairing links and webhook URLs. Must be an https:// URL without path, query string or fragment |
+| `entraOidc.enabled` | `false` | Enable Microsoft Entra OIDC configuration and mounts in the harness |
+| `entraOidc.issuer` | `""` | Exact issuer `https://login.microsoftonline.com/<tenant-id>/v2.0`; required when enabled and its tenant must match `tenantId` |
+| `entraOidc.tenantId` | `""` | Entra tenant ID; required when enabled |
+| `entraOidc.clientId` | `""` | Entra application (client) ID; required when enabled |
+| `entraOidc.clientSecretName` | `""` | External Opaque Secret with exactly the client key and certificate keys; required when enabled |
+| `emailOtp.enabled` | `true` | Email OTP setting; must be `false` when Entra OIDC is enabled |
+| `personalLiteLLM.automationEnabled` | `false` | Allow only explicitly granted routine/webhook personal credential resolution offline |
+| `wonderworkBroker.enabled` | `false` | Enable WonderWork broker environment in the harness |
+| `wonderworkBroker.url` | `""` | WonderWork origin; required when enabled and must be exactly `http://wonderwork:8000` |
+| `wonderworkBroker.serviceSecretName` | `""` | Existing Secret containing the MausBot service credential; required when enabled |
+| `wonderworkBroker.serviceSecretKey` | `""` | Key in the existing service Secret; required when enabled |
 | `turnsMaxRunning` | `5` | Numeric `OMB_TURNS_MAX_RUNNING`. A 4 GiB harness limit supports 5 concurrent turns |
 | `storage.size` | `10Gi` | Size of the RWO PVC mounted at `/data` |
 | `storage.className` | `""` | StorageClass name (empty = cluster default) |
@@ -59,11 +70,71 @@ helm install my-omb ./deploy/kubernetes \
 | `commonLabels` | `{}` | Labels added to every rendered resource. Merged with the standard `openmausbot.labels` helper. Existing labels are preserved |
 | `commonAnnotations` | `{}` | Annotations added to every rendered resource. Existing annotations are preserved. For Ingress, merged with `ingress.annotations`; ingress-specific values win |
 | `ingress.annotations` | `{}` | Additional Ingress annotations. Merged with `commonAnnotations`; these values take precedence |
+| `projectWorkspaces.enabled` | `false` | Enable Entra-authorized Project workspaces and fail-closed Computer admission; requires Entra OIDC and `computerProvider.enabled=true` |
 | `computerProvider.enabled` | `false` | Enable the Kubernetes computer provider. When true, the harness gets RBAC permissions and environment variables for managing ComputerClass and Computer resources |
 | `computerProvider.className` | `""` | Name of the ComputerClass to use (required when enabled) |
 | `caddy.image.repository` | `caddy` | Caddy image repository |
 | `caddy.image.tag` | `2.10.2` | Caddy image tag |
 | `caddy.image.pullPolicy` | `IfNotPresent` | Caddy image pull policy |
+
+## Microsoft Entra OIDC
+
+Entra OIDC is disabled by default. Enabling it requires `issuer`, `tenantId`,
+`clientId`, and `clientSecretName`, plus `emailOtp.enabled=false`. The issuer must be exactly
+`https://login.microsoftonline.com/<tenant-id>/v2.0`, with the same tenant ID
+as `entraOidc.tenantId`. `publicURL` remains the only callback origin and must
+be HTTPS.
+
+Create the authentication input as an external, versioned resource before
+rendering or upgrading the release. The Opaque Secret named by
+`clientSecretName` must contain `client-key.pem` and `client-cert.pem`. For example:
+
+```sh
+kubectl create secret generic openmausbot-entra-client-v1 \
+  --from-file=client-key.pem=./client-key.pem \
+  --from-file=client-cert.pem=./client-cert.pem
+```
+
+The chart mounts only those two keys into the harness, read-only, at
+`/var/run/secrets/openmausbot/entra`. It does not create the Secret, mount it
+into Caddy, accept inline PEM data, or read secret values through environment
+variables.
+
+The matching application slice, not this chart, owns authentication behavior
+and its operational gates:
+
+- Startup validation must reject missing or malformed client credentials before
+  serving Entra sign-in.
+- Application authorization uses validated ID-token roles. Each identity must
+  have exactly one of `OpenMausBot.Admin` or `OpenMausBot.Member` and is
+  identified by its `tid` and `oid` claims. The application does not use runtime
+  Microsoft Graph lookups. Helm does not inspect or validate token roles.
+- Sessions have a fixed eight-hour lifetime. The offline recovery path must be
+  verified without relying on Entra availability.
+- Rotate credentials with a new versioned Secret name, then update the chart
+  value. Gate rollout on startup validation, certificate correctness, sign-in,
+  and offline recovery.
+- For rollback, restore the previous image digest and previous versioned Secret
+  name together after checking credential compatibility. Do not mutate a mounted
+  version in place as a substitute for rollback.
+
+These checks are application and deployment gates; the chart only validates
+Helm values and supplies the confirmed environment and file contract.
+
+## WonderWork broker
+
+WonderWork broker wiring is disabled by default. When enabled, `url`,
+`serviceSecretName`, and `serviceSecretKey` are required, and `url` must be
+exactly `http://wonderwork:8000`. The chart injects `WONDERWORK_INTERNAL_URL`
+and `WONDERWORK_MAUSBOT_SERVICE_SECRET` into the harness. The latter uses
+`valueFrom.secretKeyRef` to read the named key from the existing Secret; the
+chart does not create a Secret or accept secret values. No WonderWork
+environment is injected into Caddy.
+
+Helm configures only the WonderWork origin and service credential. The
+application owns the broker call path `/internal/mausbot/litellm-key`,
+credential resolution, and resolver behavior; enabling these values does not
+implement or change that application slice.
 
 ## Kubernetes computer provider
 

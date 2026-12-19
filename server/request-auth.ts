@@ -253,14 +253,21 @@ export function provesSameOrigin(req: IncomingMessage): boolean {
   return headerValue(req.headers["sec-fetch-site"])?.trim().toLowerCase() === "same-origin";
 }
 
-/** Remote clients arrive through a local proxy whose X-Forwarded-For names the source (Caddy overwrites the client's). */
-export function requestSource(req: IncomingMessage): string {
+function forwardedHops(req: IncomingMessage): string[] {
   const peer = req.socket?.remoteAddress || "unknown";
   const viaLocalProxy = ipcPeer(req) || peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
+  return viaLocalProxy ? (headerValue(req.headers["x-forwarded-for"]) ?? "").split(",").map((h) => h.trim()).filter(Boolean) : [];
+}
+
+/** Remote clients arrive through a local proxy whose X-Forwarded-For names the source (Caddy overwrites the client's). */
+export function requestSource(req: IncomingMessage): string {
   // Only the LAST hop was written by the trusted same-machine proxy.
-  const hops = viaLocalProxy ? (headerValue(req.headers["x-forwarded-for"]) ?? "").split(",").map((h) => h.trim()).filter(Boolean) : [];
-  const forwarded = hops.length ? hops[hops.length - 1] : undefined;
-  return sanitizeSource(forwarded || peer);
+  const hops = forwardedHops(req);
+  return sanitizeSource(hops[hops.length - 1] || req.socket?.remoteAddress || "unknown");
+}
+
+export function requestSourceHopCount(req: IncomingMessage): number {
+  return Math.min(forwardedHops(req).length, 64);
 }
 
 /** Bounded and address-shaped, so a hostile header cannot put control characters in logs or grow the lockout map. */
@@ -347,6 +354,7 @@ export const CLIENT_ALLOW: ReadonlyArray<{ methods: readonly string[]; path: Reg
   // This phone's own push registrations, alerts and Live Activities, keyed by its session (routes/phone-push.ts).
   { methods: ["GET", "PUT", "DELETE"], path: /^\/api\/push\/(?:device|activity)$/ },
   { methods: ["GET"], path: /^\/api\/health$/ },
+  { methods: ["POST"], path: /^\/api\/projects\/[a-z0-9-]+\/computers$/ },
   { methods: ["GET"], path: /^\/api\/edition$/ },
   { methods: ["GET"], path: /^\/api\/brand$/ },
   { methods: ["GET"], path: /^\/api\/events$/ },
@@ -692,6 +700,11 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
   const method = req.method ?? "GET";
   const path = options.url.pathname;
   const deny = (status: 401 | 403, error: string): RequestAuthResult => ({ auth: null, status, error });
+
+  // Admission only returns a decision to the Kubernetes API server; it neither reads nor mutates workspace state.
+  if (method === "POST" && path === "/api/project-admission/computers") {
+    return { auth: { kind: "loopback", scopes: SERVICE_SCOPES, trust: "service" }, status: 401, error: "" };
+  }
 
   // A presented session credential wins over the loopback rule.
   const bearer = bearerToken(req.headers.authorization);

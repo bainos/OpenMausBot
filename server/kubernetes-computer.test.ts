@@ -204,11 +204,21 @@ describe("kubernetesComputerExists", () => {
     });
   });
 
-  it("returns false when CR is 404", async () => {
+  it("returns false when CR is 404 (legacy statusCode)", async () => {
     const api = mockK8s();
     const target = makeTarget("bot-2", "b".repeat(64));
     const err = new Error("Not Found") as any;
     err.statusCode = 404;
+    api.getNamespacedCustomObject.mockRejectedValue(err);
+
+    expect(await kubernetesComputerExists(target)).toBe(false);
+  });
+
+  it("returns false when CR is 404 (current-client code)", async () => {
+    const api = mockK8s();
+    const target = makeTarget("bot-2", "b".repeat(64));
+    const err = new Error("Not Found") as any;
+    err.code = 404;
     api.getNamespacedCustomObject.mockRejectedValue(err);
 
     expect(await kubernetesComputerExists(target)).toBe(false);
@@ -367,9 +377,9 @@ describe("kubernetesComputerAction", () => {
     const target = makeTarget("bot-1", "f".repeat(64));
     const name = kubernetesResourceName(target);
 
-    // First call: no existing CR
+    // First call: no existing CR (current-client shape: code=404)
     const err = new Error("Not Found") as any;
-    err.statusCode = 404;
+    err.code = 404;
     api.getNamespacedCustomObject.mockRejectedValueOnce(err);
     api.createNamespacedCustomObject.mockResolvedValueOnce({});
     // Second call: read after create
@@ -396,13 +406,11 @@ describe("kubernetesComputerAction", () => {
 
     expect(api.patchNamespacedCustomObject).toHaveBeenCalledTimes(1);
     const patchCall = api.patchNamespacedCustomObject.mock.calls[0][0];
-    expect(patchCall.body).toEqual({
-      spec: {
-        classRef: "standard",
-        gatewayTokenHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-        desiredState: "Running",
-      },
-    });
+    expect(patchCall.body).toEqual([
+      { op: "replace", path: "/spec/classRef", value: "standard" },
+      { op: "replace", path: "/spec/gatewayTokenHash", value: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      { op: "replace", path: "/spec/desiredState", value: "Running" },
+    ]);
   });
 
   it("stops by patching desiredState to Stopped", async () => {
@@ -422,7 +430,7 @@ describe("kubernetesComputerAction", () => {
       namespace: "test-ns",
       plural: K8S_PLURAL,
       name,
-      body: { spec: { desiredState: "Stopped" } },
+      body: [{ op: "replace", path: "/spec/desiredState", value: "Stopped" }],
     });
   });
 
@@ -445,11 +453,22 @@ describe("kubernetesComputerAction", () => {
     expect(status.container).toBe("missing");
   });
 
-  it("handles remove on non-existent CR idempotently", async () => {
+  it("handles remove on non-existent CR idempotently (legacy statusCode)", async () => {
     const api = mockK8s();
     const target = makeTarget("bot-1", "e".repeat(64));
     const err = new Error("Not Found") as any;
     err.statusCode = 404;
+    api.getNamespacedCustomObject.mockRejectedValue(err);
+
+    const status = await kubernetesComputerAction("remove", target);
+    expect(status.container).toBe("missing");
+  });
+
+  it("handles remove on non-existent CR idempotently (current-client code)", async () => {
+    const api = mockK8s();
+    const target = makeTarget("bot-1", "e".repeat(64));
+    const err = new Error("Not Found") as any;
+    err.code = 404;
     api.getNamespacedCustomObject.mockRejectedValue(err);
 
     const status = await kubernetesComputerAction("remove", target);
@@ -480,6 +499,13 @@ describe("kubernetesExec", () => {
     api.getNamespacedCustomObject.mockResolvedValue(makeCR(name, "Pending"));
 
     await expect(kubernetesExec(target, "echo hi")).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("refuses a power command with status 409 and does not call mockGet", async () => {
+    const api = mockK8s();
+    const target = makeTarget("bot-1", "c".repeat(64));
+    await expect(kubernetesExec(target, "shutdown -h now")).rejects.toMatchObject({ status: 409, message: expect.stringContaining("desktop controls") });
+    expect(api.getNamespacedCustomObject).not.toHaveBeenCalled();
   });
 });
 

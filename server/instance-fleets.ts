@@ -1,10 +1,12 @@
 // The engine instances a fresh install starts with, and the ones an existing product fleet gains.
 // instanceConfigs (config.ts) copies every entry before it changes one.
 import type { InstanceConfigMap } from "./contracts.ts";
+import { LITELLM_BASE_URL } from "./personal-litellm.ts";
 
 export const OPENAI_API_INSTANCE = "openai";
 export const OPENROUTER_API_INSTANCE = "openrouter";
 export const XAI_API_INSTANCE = "xaiApi";
+export const LITELLM_API_INSTANCE = "litellm";
 export const CLAUDE_API_INSTANCE = "claudeApi";
 export const API_KEY_FLEET: InstanceConfigMap = {
   [OPENAI_API_INSTANCE]: {
@@ -24,7 +26,15 @@ export const API_KEY_FLEET: InstanceConfigMap = {
 
 // Google retired Gemini CLI for the free/Pro/Ultra tiers on 2026-06-18; enterprise licences restore it with
 // `{"instances": {"gemini": {"driver": "geminiAgent"}}}`.
+export const PERSONAL_LITELLM_FLEET: InstanceConfigMap = {
+  [LITELLM_API_INSTANCE]: {
+    driver: "openai-compat", displayName: "LiteLLM (personal)", access: "api",
+    config: { url: LITELLM_BASE_URL, personalBroker: true },
+  },
+};
+
 export const DEFAULT_FLEET: InstanceConfigMap = {
+  ...PERSONAL_LITELLM_FLEET,
   grok: { driver: "grokAgent" },
   kimi: { driver: "kimiAgent" },
   droid: { driver: "droidAgent" },
@@ -67,6 +77,7 @@ const CUSTOM_ONLY = {
 
 /** Added to a saved fleet that holds a product engine (claude, grok or codex), when it lacks them. */
 export const PRODUCT_FLEET_ADDITIONS = {
+  ...PERSONAL_LITELLM_FLEET,
   chatgpt: { driver: "codex", displayName: "ChatGPT plan", config: { authMode: "chatgpt-plan" } },
   cursor: { driver: "cursorAgent" },
   githubCopilot: { driver: "copilotAgent" },

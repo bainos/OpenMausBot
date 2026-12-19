@@ -186,6 +186,32 @@ assert(harnessEnv.OMB_PUBLIC_URL === "https://maus.example.com", "OMB_PUBLIC_URL
 assert(harnessEnv.OMB_WEBHOOK_PUBLIC_URL === "https://maus.example.com", "OMB_WEBHOOK_PUBLIC_URL set");
 assert(harnessEnv.OMB_SERVER_NAME === "maus.example.com", "OMB_SERVER_NAME derived from publicURL");
 assert(harnessEnv.OMB_TURNS_MAX_RUNNING === "5", "OMB_TURNS_MAX_RUNNING defaults to 5");
+assert(!defaultDocs.some((d) => d.kind === "Secret"), "default render creates no Secret");
+assert(!("PERSONAL_LITELLM_AUTOMATION_ENABLED" in harnessEnv), "personal automation is disabled by default");
+assert(!("WONDERWORK_INTERNAL_URL" in harnessEnv), "WonderWork origin absent when disabled");
+assert(!("WONDERWORK_MAUSBOT_SERVICE_SECRET" in harnessEnv), "WonderWork service secret absent when disabled");
+assert(!("NODE_EXTRA_CA_CERTS" in harnessEnv), "WonderWork CA trust absent when disabled");
+assert(!(caddy.env || []).some((e) => e.name.startsWith("WONDERWORK_") || e.name === "NODE_EXTRA_CA_CERTS"), "no WonderWork environment or CA trust in Caddy when disabled");
+assert(!volNames.includes("wonderwork-broker-ca"), "no WonderWork CA volume when disabled");
+assert(!defaultDocs.some((d) => d.kind === "Certificate"), "default render creates no Certificate");
+assert(defaultDocs.filter((d) => d.kind === "ConfigMap").every((d) => d.metadata.name.endsWith("-caddy")), "default render creates only the Caddy ConfigMap");
+const disabledOidcEnvNames = [
+  "OMB_ENTRA_OIDC_ENABLED",
+  "OMB_ENTRA_OIDC_ISSUER",
+  "OMB_ENTRA_OIDC_TENANT_ID",
+  "OMB_ENTRA_OIDC_CLIENT_ID",
+  "OMB_ENTRA_OIDC_CLIENT_PRIVATE_KEY_FILE",
+  "OMB_ENTRA_OIDC_CLIENT_CERTIFICATE_FILE",
+  "OMB_ENTRA_OIDC_USERS_FILE",
+  "OMB_EMAIL_OTP_ENABLED",
+  "OMB_SIGNIN_EMAILS",
+  "OMB_SIGNIN_MEMBER_EMAILS",
+];
+for (const name of disabledOidcEnvNames) {
+  assert(!(name in harnessEnv), `${name} absent when Entra OIDC is disabled`);
+}
+assert(!volNames.includes("entra-oidc-client"), "no Entra client Secret volume when disabled");
+assert(!volNames.includes("entra-oidc-users"), "no Entra users ConfigMap volume when disabled");
 
 const harnessPorts = harness.ports.map((p) => p.containerPort);
 assert(harnessPorts.includes(8799), "harness port 8799");
@@ -194,6 +220,9 @@ assert(harnessPorts.includes(8800), "harness port 8800");
 const harnessMounts = harness.volumeMounts.map((v) => v.name);
 assert(harnessMounts.includes("data"), "harness mounts /data");
 assert(harnessMounts.includes("edge"), "harness mounts /run/openmausbot");
+assert(!harnessMounts.includes("entra-oidc-client"), "no Entra client mount in harness when disabled");
+assert(!harnessMounts.includes("entra-oidc-users"), "no Entra users mount in harness when disabled");
+assert(!harnessMounts.includes("wonderwork-broker-ca"), "no WonderWork CA mount in harness when disabled");
 
 assert(harness.livenessProbe?.httpGet?.path === "/api/health", "harness liveness probe path");
 assert(harness.livenessProbe?.httpGet?.port === 8080, "harness liveness probe port");
@@ -213,6 +242,9 @@ assert(caddyPorts.includes(8080), "caddy port 8080");
 const caddyMounts = caddy.volumeMounts.map((v) => v.name);
 assert(caddyMounts.includes("edge"), "caddy mounts edge");
 assert(caddyMounts.includes("caddy-config"), "caddy mounts caddy-config");
+assert(!caddyMounts.includes("entra-oidc-client"), "no Entra client mount in Caddy when disabled");
+assert(!caddyMounts.includes("entra-oidc-users"), "no Entra users mount in Caddy when disabled");
+assert(!caddyMounts.includes("wonderwork-broker-ca"), "no WonderWork CA mount in Caddy when disabled");
 const edgeMount = caddy.volumeMounts.find((v) => v.name === "edge");
 assert(edgeMount.readOnly === true, "caddy edge mount is readOnly");
 
@@ -248,6 +280,13 @@ assert(caddyfile.includes("unix//run/openmausbot/hooks.sock"), "Caddyfile proxie
 assert(caddyfile.includes("flush_interval -1"), "Caddyfile disables SSE buffering");
 assert(caddyfile.includes("header_up -Accept-Encoding"), "Caddyfile removes Accept-Encoding");
 assert(caddyfile.includes("encode zstd gzip"), "Caddyfile enables compression");
+const mainProxyBlock = caddyfile.match(/handle\s*\{\s*reverse_proxy unix\/\/run\/openmausbot\/http\.sock\s*\{([^}]*)\}/)?.[1] || "";
+const webhookProxyBlock = caddyfile.match(/handle \/hooks\/\*\s*\{([^}]*)\}/)?.[1] || "";
+const forwardedProtoDirective = /^\s*header_up X-Forwarded-Proto https\s*$/gm;
+assert((caddyfile.match(forwardedProtoDirective) || []).length === 1, "Caddyfile has exactly one HTTPS forwarded-proto directive");
+assert((mainProxyBlock.match(/^\s*header_up X-Forwarded-Proto https\s*$/gm) || []).length === 1,
+  "main application proxy sets X-Forwarded-Proto to https exactly once");
+assert(!webhookProxyBlock.includes("header_up X-Forwarded-Proto https"), "webhook proxy does not override X-Forwarded-Proto");
 
 console.log("--- ingress-enabled render invariants ---");
 const ingressOut = helm([
@@ -451,7 +490,10 @@ assert(role, "Role found");
 assert(role.metadata.name.endsWith("-computer-provider"), "Role name suffix");
 
 const roleRules = role.rules;
-assert(roleRules.length === 2, "Role has exactly 2 rule entries");
+assert(roleRules.length === 3, "Role has exactly 3 rule entries");
+const projectsRule = roleRules.find((r) => r.resources?.includes("projects"));
+assert(projectsRule, "Role has rule for projects");
+assert(projectsRule.verbs.length === 1 && projectsRule.verbs[0] === "get", "projects is read-only");
 
 const computerClassesRule = roleRules.find((r) => r.resources?.includes("computerclasses"));
 assert(computerClassesRule, "Role has rule for computerclasses");
@@ -482,6 +524,7 @@ assert(!roleRules.some((r) => r.resources?.includes("computers/status")), "no co
 assert(!roleRules.some((r) => r.resources?.includes("pods")), "no pods in Role");
 assert(!roleRules.some((r) => r.resources?.includes("secrets")), "no secrets in Role");
 assert(!roleRules.some((r) => r.resources?.includes("pods/exec")), "no pods/exec in Role");
+assert(!roleRules.some((r) => r.resources?.includes("persistentvolumeclaims")), "no PVCs in API Role");
 assert(!roleRules.some((r) => r.apiGroups?.includes("")), "no core apiGroup in Role");
 
 const rb = enabledDocs.find((d) => d.kind === "RoleBinding");
@@ -502,6 +545,248 @@ const enabledEnv = Object.fromEntries((enabledHarness.env || []).map((e) => [e.n
 assert(enabledEnv.OMB_COMPUTER_PROVIDER === "kubernetes", "OMB_COMPUTER_PROVIDER = kubernetes");
 assert(enabledEnv.OMB_COMPUTER_NAMESPACE === "default", "OMB_COMPUTER_NAMESPACE = default (test release namespace)");
 assert(enabledEnv.OMB_COMPUTER_CLASS === "linux-desktop-standard", "OMB_COMPUTER_CLASS set from className");
+
+console.log("--- Project workspace admission render invariants ---");
+const projectOut = helm([
+  "template", "test-omb", chartDir,
+  "--include-crds",
+  "--namespace", "default",
+  "--set", "publicURL=https://maus.example.com",
+  "--set", "computerProvider.enabled=true",
+  "--set", "computerProvider.className=linux-desktop-standard",
+  "--set", "projectWorkspaces.enabled=true",
+  "--set", "entraOidc.enabled=true",
+  "--set", "entraOidc.issuer=https://login.microsoftonline.com/test-tenant/v2.0",
+  "--set", "entraOidc.tenantId=test-tenant",
+  "--set", "entraOidc.clientId=test-client",
+  "--set", "entraOidc.clientSecretName=entra-client",
+  "--set", "emailOtp.enabled=false",
+]);
+assert(typeof projectOut === "string", "Project workspace render succeeds");
+if (typeof projectOut !== "string") process.exit(1);
+const projectDocs = parseManifests(projectOut);
+const admission = projectDocs.find((d) => d.kind === "ValidatingWebhookConfiguration");
+assert(admission, "Project Computer validating webhook exists");
+assert(admission.webhooks[0].failurePolicy === "Fail", "Project admission fails closed");
+assert(admission.webhooks[0].clientConfig.url === "https://maus.example.com/api/project-admission/computers", "Project admission uses the public HTTPS API");
+assert(admission.webhooks[0].rules[0].operations.join(",") === "CREATE,UPDATE", "Project admission covers create and update");
+assert(projectDocs.some((d) => d.kind === "CustomResourceDefinition" && d.metadata.name === "projects.mausbot.io"), "Project CRD is installed");
+const projectDeploy = projectDocs.find((d) => d.kind === "Deployment");
+const projectHarness = projectDeploy.spec.template.spec.containers.find((c) => c.name === "harness");
+const projectEnv = Object.fromEntries(projectHarness.env.map((e) => [e.name, e.value]));
+assert(projectEnv.OMB_PROJECT_WORKSPACES_ENABLED === "true", "Project workspace API is enabled");
+assert(projectEnv.OMB_PROJECT_API_SERVICE_ACCOUNT.endsWith("-computer-provider"), "Admission pins the API service account");
+assert(projectEnv.OMB_PROJECT_CONTROLLER_SERVICE_ACCOUNT === "system:serviceaccount:default:project-controller", "Admission pins Project reconciliation");
+assert(projectEnv.OMB_LEGACY_CONTROLLER_SERVICE_ACCOUNT === "system:serviceaccount:default:computer-controller", "Admission authorizes legacy reconciliation separately");
+
+console.log("--- WonderWork broker enabled render invariants ---");
+const wonderworkArgs = [
+  "--set", "publicURL=https://maus.example.com",
+  "--set", "wonderworkBroker.enabled=true",
+  "--set-string", "wonderworkBroker.url=http://wonderwork:8000",
+  "--set-string", "wonderworkBroker.serviceSecretName=wonderwork-mausbot-service",
+  "--set-string", "wonderworkBroker.serviceSecretKey=service-secret",
+];
+const wonderworkOut = helm(["template", "test-omb", chartDir, ...wonderworkArgs]);
+assert(typeof wonderworkOut === "string", "helm template produces output with WonderWork broker enabled");
+if (typeof wonderworkOut !== "string") process.exit(1);
+const wonderworkDocs = parseManifests(wonderworkOut);
+const wonderworkDeploy = wonderworkDocs.find((d) => d.kind === "Deployment");
+const wonderworkHarness = wonderworkDeploy.spec.template.spec.containers.find((c) => c.name === "harness");
+const wonderworkCaddy = wonderworkDeploy.spec.template.spec.containers.find((c) => c.name === "caddy");
+const wonderworkEnv = Object.fromEntries((wonderworkHarness.env || []).map((e) => [e.name, e]));
+assert(!("PERSONAL_LITELLM_AUTOMATION_ENABLED" in wonderworkEnv), "broker enablement does not implicitly enable personal automation");
+const automationOut = helm(["template", "test-omb", chartDir, ...wonderworkArgs, "--set", "personalLiteLLM.automationEnabled=true"]);
+const automationDeploy = parseManifests(automationOut).find((d) => d.kind === "Deployment");
+const automationHarness = automationDeploy.spec.template.spec.containers.find((c) => c.name === "harness");
+const automationEnv = Object.fromEntries((automationHarness.env || []).map((e) => [e.name, e]));
+assert(automationEnv.PERSONAL_LITELLM_AUTOMATION_ENABLED?.value === "true", "explicit personal automation flag has harness wiring only");
+assert(!Object.keys(automationEnv).some((name) => /MODEL|API_KEY/.test(name) && name.startsWith("PERSONAL_LITELLM")), "personal automation wiring carries no model or key");
+assert(wonderworkEnv.WONDERWORK_INTERNAL_URL?.value === "http://wonderwork:8000", "WonderWork origin has the exact enabled value");
+assert(wonderworkEnv.WONDERWORK_INTERNAL_URL?.valueFrom === undefined, "WonderWork origin is a plain value");
+assert(JSON.stringify(wonderworkEnv.WONDERWORK_MAUSBOT_SERVICE_SECRET?.valueFrom) === JSON.stringify({
+  secretKeyRef: { name: "wonderwork-mausbot-service", key: "service-secret" },
+}), "WonderWork service secret uses the exact secretKeyRef");
+assert(wonderworkEnv.WONDERWORK_MAUSBOT_SERVICE_SECRET?.value === undefined, "WonderWork service secret has no inline value");
+assert(JSON.stringify(Object.keys(wonderworkEnv).filter((name) => name.startsWith("WONDERWORK_")).sort()) === JSON.stringify([
+  "WONDERWORK_INTERNAL_URL",
+  "WONDERWORK_MAUSBOT_SERVICE_SECRET",
+]), "enabled render has exactly the contracted WonderWork environment names");
+assert(!("NODE_EXTRA_CA_CERTS" in wonderworkEnv), "WonderWork render has no CA trust environment");
+const wonderworkPodSpec = wonderworkDeploy.spec.template.spec;
+assert(!wonderworkPodSpec.volumes.some((v) => v.name === "wonderwork-broker-ca"), "WonderWork render has no CA volume");
+assert(!(wonderworkHarness.volumeMounts || []).some((v) => v.name === "wonderwork-broker-ca"), "WonderWork render has no CA mount in the harness");
+assert(!(wonderworkCaddy.env || []).some((e) => e.name.startsWith("WONDERWORK_") || e.name === "NODE_EXTRA_CA_CERTS"), "no WonderWork environment or CA trust in Caddy when enabled");
+assert(!(wonderworkCaddy.volumeMounts || []).some((v) => v.name === "wonderwork-broker-ca"), "no WonderWork CA mount in Caddy when enabled");
+assert(!wonderworkDocs.some((d) => d.kind === "Secret"), "WonderWork render creates no Secret");
+assert(!wonderworkDocs.some((d) => d.kind === "Certificate"), "WonderWork render creates no Certificate");
+assert(wonderworkDocs.filter((d) => d.kind === "ConfigMap").every((d) => d.metadata.name.endsWith("-caddy")), "WonderWork render creates only the Caddy ConfigMap");
+
+console.log("--- negative: every required WonderWork broker value ---");
+for (const field of ["url", "serviceSecretName", "serviceSecretKey"]) {
+  const missing = helm([
+    "template", "test-omb", chartDir,
+    ...wonderworkArgs,
+    "--set-string", `wonderworkBroker.${field}=`,
+  ]);
+  if (typeof missing === "object" && missing.status) {
+    assert(missing.stderr.includes(`wonderworkBroker.${field} is required`), `fails when wonderworkBroker.${field} is missing`);
+  } else {
+    assert(false, `expected failure for missing wonderworkBroker.${field}`);
+  }
+}
+
+console.log("--- negative: non-exact WonderWork broker URLs ---");
+for (const url of [
+  "https://wonderwork:8443",
+  "http://wonderwork:8443",
+  "https://wonderwork:8000",
+  "http://other-wonderwork:8000",
+  "http://wonderwork:8000/",
+]) {
+  const wrongWonderworkURL = helm([
+    "template", "test-omb", chartDir,
+    ...wonderworkArgs,
+    "--set-string", `wonderworkBroker.url=${url}`,
+  ]);
+  if (typeof wrongWonderworkURL === "object" && wrongWonderworkURL.status) {
+    assert(wrongWonderworkURL.stderr.includes("wonderworkBroker.url must be exactly http://wonderwork:8000"), `fails for non-exact WonderWork URL ${url}`);
+  } else {
+    assert(false, `expected failure for non-exact WonderWork URL ${url}`);
+  }
+}
+
+console.log("--- Entra OIDC enabled render invariants ---");
+const entraArgs = [
+  "--set", "publicURL=https://maus.example.com",
+  "--set", "entraOidc.enabled=true",
+  "--set-string", "entraOidc.issuer=https://login.microsoftonline.com/test-tenant/v2.0",
+  "--set-string", "entraOidc.tenantId=test-tenant",
+  "--set-string", "entraOidc.clientId=test-client",
+  "--set-string", "entraOidc.clientSecretName=test-entra-client-v1",
+  "--set", "emailOtp.enabled=false",
+];
+const entraOut = helm(["template", "test-omb", chartDir, ...entraArgs]);
+assert(typeof entraOut === "string", "helm template produces output with Entra OIDC enabled");
+if (typeof entraOut !== "string") process.exit(1);
+const entraDocs = parseManifests(entraOut);
+const entraDeploy = entraDocs.find((d) => d.kind === "Deployment");
+assert(entraDeploy, "Deployment found with Entra OIDC enabled");
+const entraPodSpec = entraDeploy.spec.template.spec;
+const entraHarness = entraPodSpec.containers.find((c) => c.name === "harness");
+const entraCaddy = entraPodSpec.containers.find((c) => c.name === "caddy");
+const entraEnv = Object.fromEntries((entraHarness.env || []).map((e) => [e.name, e.value]));
+const expectedEntraEnv = {
+  OMB_ENTRA_OIDC_ENABLED: "true",
+  OMB_ENTRA_OIDC_ISSUER: "https://login.microsoftonline.com/test-tenant/v2.0",
+  OMB_ENTRA_OIDC_TENANT_ID: "test-tenant",
+  OMB_ENTRA_OIDC_CLIENT_ID: "test-client",
+  OMB_ENTRA_OIDC_CLIENT_PRIVATE_KEY_FILE: "/var/run/secrets/openmausbot/entra/client-key.pem",
+  OMB_ENTRA_OIDC_CLIENT_CERTIFICATE_FILE: "/var/run/secrets/openmausbot/entra/client-cert.pem",
+  OMB_EMAIL_OTP_ENABLED: "false",
+};
+for (const [name, value] of Object.entries(expectedEntraEnv)) {
+  assert(entraEnv[name] === value, `${name} has the exact enabled value`);
+}
+const actualEntraEnvNames = Object.keys(entraEnv).filter((name) =>
+  name.startsWith("OMB_ENTRA_OIDC_") || name === "OMB_EMAIL_OTP_ENABLED"
+).sort();
+assert(JSON.stringify(actualEntraEnvNames) === JSON.stringify(Object.keys(expectedEntraEnv).sort()),
+  "enabled render has exactly the contracted Entra and email OTP environment names");
+assert(entraEnv.OMB_PUBLIC_URL === "https://maus.example.com", "publicURL remains the callback origin");
+assert(!Object.keys(entraEnv).some((name) => name.includes("CALLBACK")), "no callback URL environment setting");
+assert(!("OMB_SIGNIN_EMAILS" in entraEnv), "no OMB_SIGNIN_EMAILS when enabled");
+assert(!("OMB_SIGNIN_MEMBER_EMAILS" in entraEnv), "no OMB_SIGNIN_MEMBER_EMAILS when enabled");
+assert((entraHarness.env || []).every((e) => e.valueFrom === undefined), "no environment valueFrom or secretKeyRef");
+assert(!entraOut.includes("secretKeyRef"), "render contains no secretKeyRef");
+assert(!entraDocs.some((d) => d.kind === "Secret"), "chart creates no inline Secret");
+
+const entraClientVolume = entraPodSpec.volumes.find((v) => v.name === "entra-oidc-client");
+assert(entraClientVolume?.secret?.secretName === "test-entra-client-v1", "external client Secret name");
+assert(entraClientVolume.secret.defaultMode === 0o440 || entraClientVolume.secret.defaultMode === 440,
+  "client Secret defaultMode = 0440");
+assert(entraClientVolume.secret.items.length === 2, "client Secret projects exactly two items");
+assert(JSON.stringify(entraClientVolume.secret.items) === JSON.stringify([
+  { key: "client-key.pem", path: "client-key.pem", mode: 440 },
+  { key: "client-cert.pem", path: "client-cert.pem", mode: 440 },
+]), "client Secret projects only the key and certificate with mode 0440");
+assert(!entraPodSpec.volumes.some((v) => v.name === "entra-oidc-users"),
+  "no Entra users ConfigMap volume when enabled");
+assert(!Object.keys(entraEnv).includes("OMB_ENTRA_OIDC_USERS_FILE"),
+  "no users file environment setting when enabled");
+
+const entraHarnessMounts = entraHarness.volumeMounts || [];
+const entraClientMount = entraHarnessMounts.find((v) => v.name === "entra-oidc-client");
+assert(entraClientMount?.mountPath === "/var/run/secrets/openmausbot/entra" && entraClientMount.readOnly === true,
+  "harness client mount path and readOnly");
+assert(!entraHarnessMounts.some((v) => v.name === "entra-oidc-users"),
+  "no Entra users mount in harness when enabled");
+const entraCaddyMounts = entraCaddy.volumeMounts || [];
+assert(!entraCaddyMounts.some((v) => v.name.startsWith("entra-oidc-")), "no Entra mounts in Caddy when enabled");
+assert(entraDeploy.spec.replicas === 1 && entraDeploy.spec.strategy?.type === "Recreate",
+  "Entra render preserves one replica and Recreate");
+const entraPvc = entraDocs.find((d) => d.kind === "PersistentVolumeClaim");
+assert(entraPvc.spec.accessModes.includes("ReadWriteOnce"), "Entra render preserves RWO storage");
+
+console.log("--- negative: every required Entra OIDC value ---");
+for (const field of ["issuer", "tenantId", "clientId", "clientSecretName"]) {
+  const missing = helm([
+    "template", "test-omb", chartDir,
+    ...entraArgs,
+    "--set-string", `entraOidc.${field}=`,
+  ]);
+  if (typeof missing === "object" && missing.status) {
+    assert(missing.stderr.includes(`entraOidc.${field} is required`), `fails when entraOidc.${field} is missing`);
+  } else {
+    assert(false, `expected failure for missing entraOidc.${field}`);
+  }
+}
+
+console.log("--- negative: Entra issuer and tenant mismatch ---");
+const issuerMismatch = helm([
+  "template", "test-omb", chartDir,
+  ...entraArgs,
+  "--set-string", "entraOidc.issuer=https://login.microsoftonline.com/other-tenant/v2.0",
+]);
+if (typeof issuerMismatch === "object" && issuerMismatch.status) {
+  assert(issuerMismatch.stderr.includes("tenant must match entraOidc.tenantId"), "fails when issuer tenant differs from tenantId");
+} else {
+  assert(false, "expected failure for issuer and tenant mismatch");
+}
+const issuerForm = helm([
+  "template", "test-omb", chartDir,
+  ...entraArgs,
+  "--set-string", "entraOidc.issuer=https://login.microsoftonline.com/test-tenant/v2.0/",
+]);
+if (typeof issuerForm === "object" && issuerForm.status) {
+  assert(issuerForm.stderr.includes("entraOidc.issuer must be exactly"), "fails when issuer has a trailing slash");
+} else {
+  assert(false, "expected failure for non-exact issuer form");
+}
+
+console.log("--- negative: Entra with non-HTTPS publicURL ---");
+const entraHttp = helm([
+  "template", "test-omb", chartDir,
+  ...entraArgs,
+  "--set", "publicURL=http://maus.example.com",
+]);
+if (typeof entraHttp === "object" && entraHttp.status) {
+  assert(entraHttp.stderr.includes("publicURL must start with https://"), "fails for non-HTTPS publicURL with Entra enabled");
+} else {
+  assert(false, "expected failure for Entra with non-HTTPS publicURL");
+}
+
+console.log("--- negative: Entra with email OTP enabled ---");
+const entraEmailOtp = helm([
+  "template", "test-omb", chartDir,
+  ...entraArgs,
+  "--set", "emailOtp.enabled=true",
+]);
+if (typeof entraEmailOtp === "object" && entraEmailOtp.status) {
+  assert(entraEmailOtp.stderr.includes("emailOtp.enabled must be false"), "fails when email OTP remains enabled");
+} else {
+  assert(false, "expected failure for Entra with email OTP enabled");
+}
 
 console.log("--- image.digest support ---");
 const digestOut = helm([
