@@ -1,4 +1,4 @@
-FROM node:24-alpine AS build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS build
 
 WORKDIR /app
 
@@ -18,7 +18,7 @@ RUN pnpm --filter @openmausbot/computer-controller check \
   && pnpm exec tsc -p packages/computer-controller/tsconfig.build.json \
   && pnpm deploy --filter @openmausbot/computer-controller --prod --config.inject-workspace-packages=true /prod/controller
 
-FROM node:24-alpine
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 
 WORKDIR /app
 
