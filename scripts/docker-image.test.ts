@@ -40,7 +40,7 @@ function chain(target: string): Step[] {
   if (!stage) throw new Error(`the Dockerfile has no ${target} stage`);
   return [...(all.some(s => s.name === stage.from) ? chain(stage.from) : []), ...stage.steps];
 }
-const shipped = () => all.filter(s => s.name !== "build" && s.name !== "edge" && s.name !== "tunnel").flatMap(s => s.steps);
+const shipped = () => all.filter(s => !["node", "build", "edge", "tunnel"].includes(s.name)).flatMap(s => s.steps);
 const npmInstall = (step: Step) => step.op === "RUN" && /\bnpm install\b/.test(step.args);
 const browserRun = () => chain("runtime").find(step => step.op === "RUN" && step.args.includes("agent-browser install"))!;
 const grokRun = (steps: Step[]) => steps.findIndex(step => step.op === "RUN" && step.args.includes("https://x.ai/cli/install.sh"));
@@ -61,11 +61,30 @@ describe("container images", () => {
     expect(chain("server")).toContainEqual({ op: "ARG", args: 'ENGINES=""' });
   });
 
+  it("refreshes Node and npm's bundled tar, and ships them on the supported Ubuntu runtime", () => {
+    const node = all.find(s => s.name === "node")!;
+    expect(node.from).toBe("node:24.24.0-bookworm-slim");
+    expect(node.steps).toContainEqual({ op: "ARG", args: "NPM_VERSION=12.2.3" });
+    expect(node.steps).toContainEqual({ op: "ARG", args: "NPM_TAR_VERSION=8.0.2" });
+    expect(node.steps).toContainEqual({ op: "ARG", args: "PACOTE_TARBALL=https://codeload.github.com/npm/pacote/tar.gz/b38a5220a17314701be05f2f10590aa82911f9ea" });
+    expect(node.steps).toContainEqual({ op: "ARG", args: "NODE_GYP_VERSION=13.2.0" });
+    const install = node.steps.find(step => npmInstall(step))!;
+    expect(install.args).toContain("tar@${NPM_TAR_VERSION}");
+    expect(install.args).toContain("${PACOTE_TARBALL}");
+    expect(install.args).toContain("node-gyp@${NODE_GYP_VERSION}");
+    expect(install.args).toContain('require("/usr/local/lib/node_modules/npm/node_modules/tar/package.json").version');
+    expect(install.args).toContain('= "${NPM_TAR_VERSION}"');
+    const runtime = all.find(s => s.name === "runtime")!;
+    expect(runtime.from).toBe("ubuntu:26.04");
+    expect(runtime.steps).toContainEqual({ op: "COPY", args: "--from=node /usr/local /usr/local" });
+    expect(runtime.steps.find(step => step.op === "RUN" && step.args.startsWith("apt-get update"))!.args).toContain("apt-get upgrade -y");
+  });
+
   it("puts the browser and the engines beneath the per-commit app files, so a code change leaves them as they were", () => {
     for (const target of ["server", "cloud-home"]) {
       const steps = chain(target);
       const heavy = steps.flatMap((step, i) => (npmInstall(step) ? [i] : []));
-      const app = steps.flatMap((step, i) => (step.op === "COPY" && !/--from=(?:edge|tunnel) /.test(step.args) ? [i] : []));
+      const app = steps.flatMap((step, i) => (step.op === "COPY" && !/--from=(?:node|edge|tunnel) /.test(step.args) ? [i] : []));
       // agent-browser + Chrome, then (Cloud home only) pnpm in the tools layer, then the engines, then the app files
       // (and the Cloud home's Caddyfile)
       expect(heavy, target).toHaveLength(target === "cloud-home" ? 3 : 2);
@@ -98,7 +117,7 @@ describe("container images", () => {
     const build = all.find(s => s.name === "build")!.steps.find(step => step.op === "RUN" && step.args.startsWith("pnpm build:server"))!;
     expect(build.args).toMatch(/ && chmod -R go-w dist dist-server skills$/);
     // a plain copy to a fresh inode drops the privileged-port capability and the 1001 owner
-    expect(all.find(s => s.name === "edge")!.steps).toContainEqual({ op: "RUN", args: "cp /usr/bin/caddy /caddy" });
+    expect(all.find(s => s.name === "edge")!.steps).toContainEqual({ op: "RUN", args: "cp /tmp/caddy/caddy /caddy" });
     const home = chain("cloud-home");
     expect(home.filter(step => step.args.includes("/usr/local/bin/caddy") && step.op === "COPY")).toEqual([
       { op: "COPY", args: "--from=edge /caddy /usr/local/bin/caddy" },
@@ -243,10 +262,11 @@ describe("container images", () => {
         expect(readFileSync(join(root, "dist-native/duckdb/target/arch"), "utf8"), targetArch).toBe(arch);
       }
     }
-    // Chrome for Testing has no Linux ARM64 build: an arm64 image takes Debian's Chromium at the same path.
+    // Chrome for Testing ships both CPUs at the same path.
     const runtime = chain("runtime");
     expect(runtime.slice(0, runtime.indexOf(browserRun()))).toContainEqual({ op: "ARG", args: "TARGETARCH" });
-    expect(browserRun().args).toMatch(/if \[ "\$TARGETARCH" = arm64 \]; then .*apt-get install -y --no-install-recommends chromium .*ln -s \/usr\/lib\/chromium\/chromium \/opt\/openmausbot-browser\/chrome; +else .*agent-browser install .*; +fi/);
+    expect(browserRun().args).toContain("HOME=/opt/openmausbot-browser agent-browser install");
+    expect(browserRun().args).toContain("ln -s /opt/openmausbot-browser/.agent-browser/browsers/chrome-*/chrome /opt/openmausbot-browser/chrome");
     // Published for both CPUs; the Cloud home (Fly, amd64) stays as it is.
     const steps = workflow.jobs.publish.steps as { id?: string; uses?: string; with?: Record<string, string> }[];
     const server = steps.findIndex(step => step.uses?.startsWith("docker/build-push-action@") && step.id !== "home");
@@ -277,8 +297,6 @@ describe("container images", () => {
     expect(home.with!["cache-to"]).toBe("type=gha,scope=cloud-home,mode=max");
     // Both builds key the browser layer on the same Chrome, so they share it.
     for (const build of [server, home]) expect(build.with!["build-args"]).toContain("CHROME_CACHE_TAG=${{ steps.keys.outputs.chrome }}");
-    // and the arm64 one on Debian's newest Chromium, so a security update rebuilds it
-    for (const build of [server, home]) expect(build.with!["build-args"]).toContain("CHROMIUM_CACHE_TAG=${{ steps.keys.outputs.chromium }}");
     expect(home.with!["build-args"]).toContain("CLOUD_HOME_ENGINES=${{ steps.keys.outputs.engines }}");
     expect(home.with!["build-args"]).toContain("ENGINES_CACHE_TAG=${{ steps.keys.outputs.engines_tag }}");
   });
@@ -290,8 +308,6 @@ describe("container images", () => {
     expect(declared).toBeGreaterThan(runtime.findIndex(step => step.op === "RUN" && step.args.startsWith("apt-get update")));
     expect(declared).toBeLessThan(runtime.indexOf(browserRun()));
     expect(browserRun().args).toContain("${CHROME_CACHE_TAG");
-    expect(runtime.findIndex(step => step.op === "ARG" && step.args.startsWith("CHROMIUM_CACHE_TAG="))).toBeLessThan(runtime.indexOf(browserRun()));
-    expect(browserRun().args).toContain("${CHROMIUM_CACHE_TAG");
     const home = all.find(s => s.name === "cloud-home")!.steps;
     expect(home).toContainEqual({ op: "ARG", args: 'CLOUD_HOME_ENGINES="@anthropic-ai/claude-code @openai/codex"' });
     // the engines' install, not the tools layer's pinned pnpm beneath it
@@ -335,7 +351,7 @@ describe("container images", () => {
       const root = mkdtempSync(join(tmpdir(), "omb-docker-keys-"));
       temporaryDirectories.push(root);
       const fake = (name: string, body: string) => writeFileSync(join(root, name), `#!/bin/sh\n${ok ? body : "exit 1"}\n`, { mode: 0o755 });
-      fake("curl", `case "$*" in *madison*) printf ' chromium | 150.0.7871.100-1~deb12u1 | bookworm          | arm64\\n chromium | 156.0.8078.73-1~deb12u1  | bookworm-security | arm64\\n';; *) echo '{"channels":{"Stable":{"version":"154.0.8037.92","downloads":{}}}}';; esac`);
+      fake("curl", `echo '{"channels":{"Stable":{"version":"154.0.8037.92","downloads":{}}}}'`);
       fake("npm", `case "$2" in @anthropic-ai/claude-code@latest) echo 2.1.291;; @openai/codex@latest) echo 0.160.1;; *) exit 1;; esac`);
       const output = join(root, "output");
       writeFileSync(output, "");
@@ -347,12 +363,11 @@ describe("container images", () => {
     };
     expect(resolve(true)).toEqual({
       chrome: "154.0.8037.92",
-      chromium: "156.0.8078.73-1~deb12u1",
       engines: "@anthropic-ai/claude-code@2.1.291 @openai/codex@0.160.1",
       engines_tag: "",
     });
     const today = `date-${new Date().toISOString().slice(0, 10)}`;
-    expect(resolve(false)).toEqual({ chrome: today, chromium: today, engines: "@anthropic-ai/claude-code @openai/codex", engines_tag: today });
+    expect(resolve(false)).toEqual({ chrome: today, engines: "@anthropic-ai/claude-code @openai/codex", engines_tag: today });
   });
 
   // An init collects browser processes whose parents exit, and Chrome gets the

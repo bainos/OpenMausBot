@@ -42,7 +42,7 @@ The problem was measured on a real customer's Cloud (sizes and types only):
 
 **How it was measured.**
 - Real tools, in a throwaway Linux sandbox. Its kernel was gVisor, on tmpfs, not Fly's or Hetzner's kernel on ext4; the EXDEV rule itself is the man page's.
-- Tools: pnpm 10.33.0 (the image's), uv 0.13.4 (the image's), bun 1.3.3, npm 11.19.
+- Tools: pnpm 12.30.1 (the image's), uv 0.13.4 (the image's), bun 1.3.3, npm 12.2.3.
 - The table combines two runs:
   - **Run A** (rows 1 and 2, and the 21.5/33.1 MB): `unshare -m` with `mount --bind` of each conversation folder onto itself. Each conversation installed `lodash`, `zod` and `chalk` with each Node manager, and `requests` with uv.
   - **Run B** (the row-2 pnpm and uv figures, and row 3): real bubblewrap 0.9.0 with the box's layout (HOME bound, a tmpfs over the data folder, the conversation bound back). Each conversation installed `lodash` and `zod` with pnpm, and `requests` with uv.
