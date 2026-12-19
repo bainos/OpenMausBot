@@ -15,6 +15,45 @@ RUN pnpm install --frozen-lockfile --ignore-scripts --prod
 
 FROM python:3.13.18-bookworm@sha256:fde2524821fe198b3faf538f9857a50f511601eca65d8a2fa1517dc0565aa25f AS python-build
 
+FROM debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS ffmpeg-build
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential ca-certificates curl xz-utils pkg-config nasm libx264-dev libxcb1-dev zlib1g-dev; \
+    curl -fsSL 'https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz' -o /tmp/ffmpeg.tar.xz; \
+    echo '8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac  /tmp/ffmpeg.tar.xz' | sha256sum -c -; \
+    tar -xJf /tmp/ffmpeg.tar.xz -C /tmp; \
+    cd /tmp/ffmpeg-8.1.4; \
+    ./configure \
+      --prefix=/opt/ffmpeg \
+      --disable-debug \
+      --disable-doc \
+      --disable-ffplay \
+      --disable-ffprobe \
+      --disable-autodetect \
+      --disable-network \
+      --disable-shared \
+      --enable-static \
+      --enable-gpl \
+      --enable-libx264 \
+      --enable-libxcb \
+      --enable-demuxer=x11grab \
+      --enable-zlib \
+      --enable-protocol=file \
+      --enable-muxer=mp4 \
+      --enable-encoder=libx264 \
+      --enable-filter=scale \
+      --enable-filter=format \
+      --enable-filter=fps; \
+    make -j2; \
+    make install; \
+    install -D -m 0644 COPYING.GPLv2 /opt/ffmpeg/licenses/COPYING.GPLv2; \
+    install -D -m 0644 LICENSE.md /opt/ffmpeg/licenses/LICENSE.md; \
+    /opt/ffmpeg/bin/ffmpeg -version; \
+    /opt/ffmpeg/bin/ffmpeg -hide_banner -devices 2>&1 | grep -F ' x11grab'; \
+    /opt/ffmpeg/bin/ffmpeg -hide_banner -encoders 2>&1 | grep -F ' libx264'; \
+    /opt/ffmpeg/bin/ffmpeg -hide_banner -muxers 2>&1 | grep -F ' mp4'; \
+    ! ldd /opt/ffmpeg/bin/ffmpeg | grep -E 'libmbed|libcjson|libcurl|libxml2|libavformat|libavdevice'
+
 FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS tigervnc-build
 RUN set -eux; \
     apt-get update; \
@@ -198,8 +237,7 @@ ENV PYTHON_VERSION=3.13.18 \
 
 # Copy Node binary from the build stage (Node 24 is statically linked)
 COPY --from=node-build /opt/node /usr/local/bin/node
-RUN test "$(node --version)" = 'v24.24.0' \
-    && dpkg --remove --force-depends nodejs libnode115 node-undici
+RUN test "$(node --version)" = 'v24.24.0'
 
 # Copy gateway source and production dependencies from the build context
 COPY packages/computer-gateway/src /opt/openmausbot/packages/computer-gateway/src
@@ -208,6 +246,9 @@ COPY --from=node-build /opt/gateway/node_modules /opt/openmausbot/packages/compu
 # Gateway startup script
 COPY packages/computer-gateway/image/start-computer-gateway.sh /usr/local/bin/start-openmausbot-computer-gateway.sh
 RUN chmod 0755 /usr/local/bin/start-openmausbot-computer-gateway.sh
+
+COPY --from=ffmpeg-build /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg-build /opt/ffmpeg/licenses /usr/local/share/licenses/ffmpeg
 
 # Supervisor config for gateway
 RUN printf '%s\n' \
@@ -223,9 +264,31 @@ RUN printf '%s\n' \
       'priority=40' \
       >> /etc/supervisor/supervisord.conf
 
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libfile-readbackwards-perl libx264-164; \
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y ffmpeg curl; \
+    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge; \
+    SUDO_FORCE_REMOVE=yes dpkg --purge --force-depends sudo nodejs libnode115 node-undici node-acorn node-balanced-match node-brace-expansion node-cjs-module-lexer node-corepack node-minimatch node-xtend; \
+    rm -f /etc/sudoers.d/cua; \
+    rm -rf /var/lib/apt/lists/*; \
+    ! command -v ffprobe; \
+    ! command -v curl; \
+    ! command -v sudo; \
+    for package in libmbedcrypto16 libcjson1 libcurl4t64 node-brace-expansion node-minimatch; do \
+      if dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null | grep -q '^ii'; then echo "unexpected package: $package" >&2; exit 1; fi; \
+    done; \
+    ffmpeg -version; \
+    ffmpeg -hide_banner -devices 2>&1 | grep -F ' x11grab'; \
+    ffmpeg -hide_banner -encoders 2>&1 | grep -F ' libx264'; \
+    ffmpeg -hide_banner -muxers 2>&1 | grep -F ' mp4'
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
+  CMD /opt/venv/bin/python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.environ["NOVNC_PORT"] + "/vnc.html", timeout=3).read(1)' || exit 1
+
 EXPOSE 8787
 
 LABEL com.openmausbot.local-vm="1" \
       com.openmausbot.cua-driver="0.37.0" \
       com.openmausbot.cua-base="sha256:1ed794822e1616f73df9069f9c86c2b56aeacce8a164a96ab6fd6c75850944ba" \
-      com.openmausbot.image-layer="11"
+      com.openmausbot.image-layer="12"
