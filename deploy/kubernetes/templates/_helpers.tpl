@@ -56,6 +56,36 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
+{{- define "openmausbot.validateEntraOidc" -}}
+{{- if .Values.entraOidc.enabled -}}
+{{- range $field := list "issuer" "tenantId" "clientId" "clientSecretName" -}}
+{{- if not (index $.Values.entraOidc $field) -}}
+{{- fail (printf "entraOidc.%s is required when entraOidc.enabled is true" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- $expectedIssuer := printf "https://login.microsoftonline.com/%s/v2.0" .Values.entraOidc.tenantId -}}
+{{- if ne .Values.entraOidc.issuer $expectedIssuer -}}
+{{- fail (printf "entraOidc.issuer must be exactly %q and its tenant must match entraOidc.tenantId" $expectedIssuer) -}}
+{{- end -}}
+{{- if .Values.emailOtp.enabled -}}
+{{- fail "emailOtp.enabled must be false when entraOidc.enabled is true" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "openmausbot.validateWonderworkBroker" -}}
+{{- if .Values.wonderworkBroker.enabled -}}
+{{- range $field := list "url" "serviceSecretName" "serviceSecretKey" -}}
+{{- if not (index $.Values.wonderworkBroker $field) -}}
+{{- fail (printf "wonderworkBroker.%s is required when wonderworkBroker.enabled is true" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if ne .Values.wonderworkBroker.url "http://wonderwork:8000" -}}
+{{- fail "wonderworkBroker.url must be exactly http://wonderwork:8000" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "openmausbot.hostFromPublicURL" -}}
 {{- .Values.publicURL | trimPrefix "https://" | trimSuffix "/" -}}
 {{- end -}}
