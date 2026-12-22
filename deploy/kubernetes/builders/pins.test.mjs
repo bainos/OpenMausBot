@@ -25,23 +25,17 @@ test("kustomization rendering substitutes only a validated digest", () => {
   assert.throws(() => renderKustomization("digest: fixed", digest), /missing BUILDER_IMAGE_DIGEST/);
 });
 
-test("committed supply-chain placeholders are blocked", () => {
-  assert.throws(
-    () => validateImagePins(containerfile),
-    /ECR_HELPER_SHA256_AMD64[\s\S]*ECR_HELPER_SHA256_ARM64/,
-  );
+test("committed BuildKit and ECR helper pins pass offline validation", () => {
+  assert.equal(validateImagePins(containerfile), true);
+  assert.match(containerfile, /ECR_HELPER_SHA256_AMD64=a22ab6d59dbac777b8fb31984709461da00a4c778b6ae14c8d3729e8d5ded1a6/);
+  assert.match(containerfile, /ECR_HELPER_SHA256_ARM64=5bdd30fb6c7a92462f5b454cce1aa906ca7926a6c2e39efad9613a7bf7661fac/);
 });
 
-test("verified checksum values pass without changing the approved pins", () => {
-  const pinned = containerfile
-    .replace("REQUIRED_UPSTREAM_AMD64_SHA256", "1".repeat(64))
-    .replace("REQUIRED_UPSTREAM_ARM64_SHA256", "2".repeat(64));
-  assert.equal(validateImagePins(pinned), true);
-});
-
-test("base image and helper version cannot drift silently", () => {
+test("base image, helper version, and checksums cannot drift silently", () => {
   const wrongBase = containerfile.replace("806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c", "0".repeat(64));
   assert.throws(() => validateImagePins(wrongBase), /base must remain pinned/);
   const wrongVersion = containerfile.replace("ARG ECR_HELPER_VERSION=0.12.0", "ARG ECR_HELPER_VERSION=0.11.0");
   assert.throws(() => validateImagePins(wrongVersion), /version must remain 0.12.0/);
+  const wrongChecksum = containerfile.replace("a22ab6d59dbac777b8fb31984709461da00a4c778b6ae14c8d3729e8d5ded1a6", "0".repeat(64));
+  assert.throws(() => validateImagePins(wrongChecksum), /ECR_HELPER_SHA256_AMD64/);
 });

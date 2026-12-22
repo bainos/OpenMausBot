@@ -1,5 +1,6 @@
 import * as k8s from '@kubernetes/client-node';
 import {
+  type CertificateSpec,
   type K8sClient,
   type OwnerRefSpec,
   type PodSpec,
@@ -90,6 +91,14 @@ export class LiveK8sClient implements K8sClient {
       { name: 'OMB_COMPUTER_GATEWAY_TOKEN_SHA256', value: spec.gatewayTokenHash },
     ];
 
+    if (spec.buildx) {
+      env.push(
+        { name: 'OMB_BUILDX_AMD64_ENDPOINT', value: spec.buildx.endpoints.amd64 },
+        { name: 'OMB_BUILDX_ARM64_ENDPOINT', value: spec.buildx.endpoints.arm64 },
+        { name: 'OMB_BUILDX_TLS_DIR', value: '/var/run/secrets/openmausbot/buildx' },
+      );
+    }
+
     if (isS3 && spec.s3Env) {
       env.push(
         { name: 'OMB_WORKSPACE_S3_BUCKET', value: spec.s3Env.bucket },
@@ -106,6 +115,21 @@ export class LiveK8sClient implements K8sClient {
       ? [{ name: 'workspace', emptyDir: {} }]
       : [{ name: 'workspace', persistentVolumeClaim: { claimName: spec.claimName } }];
 
+    if (spec.buildx) {
+      volumes.push({
+        name: 'buildx-client',
+        secret: {
+          secretName: spec.buildx.secretName,
+          defaultMode: 0o400,
+          items: [
+            { key: 'ca.crt', path: 'ca.crt' },
+            { key: 'tls.crt', path: 'tls.crt' },
+            { key: 'tls.key', path: 'tls.key' },
+          ],
+        },
+      });
+    }
+
     const container: k8s.V1Container = {
       name: 'desktop',
       image: spec.image,
@@ -115,7 +139,14 @@ export class LiveK8sClient implements K8sClient {
       ],
       resources: spec.resources,
       env,
-      volumeMounts: [{ name: 'workspace', mountPath: '/home/cua/workspace' }],
+      volumeMounts: [
+        { name: 'workspace', mountPath: '/home/cua/workspace' },
+        ...(spec.buildx ? [{
+          name: 'buildx-client',
+          mountPath: '/var/run/secrets/openmausbot/buildx',
+          readOnly: true,
+        }] : []),
+      ],
     };
 
     if (isS3) {
@@ -152,6 +183,50 @@ export class LiveK8sClient implements K8sClient {
       namespace: spec.namespace,
       body: pod,
     });
+  }
+
+  async createCertificate(spec: CertificateSpec): Promise<void> {
+    await this.customObjects.createNamespacedCustomObject({
+      group: 'cert-manager.io',
+      version: 'v1',
+      namespace: spec.namespace,
+      plural: 'certificates',
+      body: {
+        apiVersion: 'cert-manager.io/v1',
+        kind: 'Certificate',
+        metadata: {
+          name: spec.name,
+          namespace: spec.namespace,
+          labels: spec.labels,
+          ownerReferences: [toOwnerRef(spec.ownerRef)],
+        },
+        spec: {
+          secretName: spec.secretName,
+          commonName: spec.commonName,
+          usages: ['client auth'],
+          privateKey: {
+            algorithm: 'ECDSA',
+            size: 256,
+            rotationPolicy: 'Always',
+          },
+          issuerRef: spec.issuerRef,
+        },
+      },
+    });
+  }
+
+  async deleteCertificate(name: string, namespace: string): Promise<void> {
+    await this.customObjects.deleteNamespacedCustomObject({
+      group: 'cert-manager.io',
+      version: 'v1',
+      namespace,
+      plural: 'certificates',
+      name,
+    });
+  }
+
+  async deleteSecret(name: string, namespace: string): Promise<void> {
+    await this.core.deleteNamespacedSecret({ name, namespace });
   }
 
   async deletePod(name: string, namespace: string): Promise<void> {

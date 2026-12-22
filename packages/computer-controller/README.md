@@ -85,6 +85,7 @@ Tests cover:
 - S3 config validation: missing bucket, prefix, region, serviceAccountName, out-of-bounds bounds
 - S3 drift: bucket, service account, mode changes
 - S3 lifecycle: Stopped/Deleted PVC skip, finalizer cleanup without PVC
+- Buildx: per-Computer cert-manager client Certificates, Secret readiness/ownership, mTLS endpoint drift, and credential cleanup
 
 ## Integration with root workspace
 
@@ -110,6 +111,11 @@ into the workspace.  The root lockfile will then include
 
 | Field                                          | Type   | Default    | Description                                      |
 |------------------------------------------------|--------|------------|--------------------------------------------------|
+| `spec.buildx.endpoints.amd64`                  | string |            | Remote mTLS Buildx endpoint (`tcp://host:port`)   |
+| `spec.buildx.endpoints.arm64`                  | string |            | Remote mTLS Buildx endpoint (`tcp://host:port`)   |
+| `spec.buildx.certificateIssuerRef.name`        | string |            | cert-manager Issuer used for this Computer's client certificate |
+| `spec.buildx.certificateIssuerRef.kind`        | string | `Issuer`   | `Issuer` or `ClusterIssuer`                       |
+| `spec.buildx.certificateIssuerRef.group`       | string | `cert-manager.io` | Issuer API group                            |
 | `spec.persistence.mode`                        | string | `PVC`      | Persistence mode: `PVC` or `S3`                  |
 | `spec.persistence.size`                        | string | *(required)* | Workspace volume size (PVC mode)               |
 | `spec.persistence.storageClassName`            | string |            | Storage class for PVC                            |
@@ -137,6 +143,18 @@ into the workspace.  The root lockfile will then include
 - **Env propagation**: `OMB_COMPUTER_GATEWAY_TOKEN_SHA256` is set from `spec.gatewayTokenHash`
 - **Security (PVC mode)**: `automountServiceAccountToken: false`; no Secret volumes or Secret RBAC
 - **Security (S3 mode)**: `automountServiceAccountToken: true`; `serviceAccountName` from `spec.persistence.s3.serviceAccountName`; S3 env vars injected
+- **Security (Buildx)**: cert-manager owns key generation and signing. The controller reads no Secret data and mounts the issued credential read-only outside the workspace. See `deploy/kubernetes/builders/README.md`.
+
+## Remote Buildx credentials
+
+When `spec.buildx` is present, reconciliation creates a per-Computer
+cert-manager Certificate before creating the Pod. The Certificate uses only
+`client auth`, an ECDSA P-256 key, and `rotationPolicy: Always`. Its Secret is
+mounted at `/var/run/secrets/openmausbot/buildx`; `OMB_BUILDX_AMD64_ENDPOINT`,
+`OMB_BUILDX_ARM64_ENDPOINT`, and `OMB_BUILDX_TLS_DIR` contain no credential
+material. The Pod is withheld until the Certificate is Ready and the Secret's
+`cert-manager.io/certificate-name` annotation matches. Deleting the Computer
+deletes both resources.
 
 ## S3 environment variables
 

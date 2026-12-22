@@ -153,9 +153,10 @@ COPY packages/computer-gateway/src /opt/openmausbot/packages/computer-gateway/sr
 COPY --from=node-build /app/node_modules /opt/openmausbot/node_modules
 COPY --from=node-build /app/packages/computer-gateway/node_modules /opt/openmausbot/packages/computer-gateway/node_modules
 
-# Gateway startup script
+# Gateway startup and remote Buildx client scripts
 COPY packages/computer-gateway/image/start-computer-gateway.sh /usr/local/bin/start-openmausbot-computer-gateway.sh
-RUN chmod 0755 /usr/local/bin/start-openmausbot-computer-gateway.sh
+COPY packages/computer-gateway/image/remote-buildx.sh /usr/local/bin/openmausbot-remote-buildx
+RUN chmod 0755 /usr/local/bin/start-openmausbot-computer-gateway.sh /usr/local/bin/openmausbot-remote-buildx
 
 # Supervisor config for gateway
 RUN printf '%s\n' \

@@ -147,10 +147,14 @@ export class Controller {
     const claimName = computer.spec?.persistence?.claimName ?? '';
 
     const core = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customObjects = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const credentialName = `${childName}-buildx`;
 
     const pod = await readPodOrAbsent(core, childName, namespace);
     const service = await readServiceOrAbsent(core, childName, namespace);
     const pvc = await readPvcOrAbsent(core, claimName, namespace, uid);
+    const certificate = await readCertificateOrAbsent(customObjects, credentialName, namespace);
+    const secret = await readSecretOrAbsent(core, credentialName, namespace);
 
     const state: ObservedState = {
       computer,
@@ -176,6 +180,9 @@ export class Controller {
         s3EnvMaxArchiveBytes: pod.s3EnvMaxArchiveBytes,
         s3EnvComputerUid: pod.s3EnvComputerUid,
         persistenceMode: pod.persistenceMode,
+        buildxSecretName: pod.buildxSecretName,
+        buildxEndpointAmd64: pod.buildxEndpointAmd64,
+        buildxEndpointArm64: pod.buildxEndpointArm64,
       },
       service: {
         exists: service.exists,
@@ -188,6 +195,8 @@ export class Controller {
         controllerOwnerUid: pvc.controllerOwnerUid,
         hasOurOwnerRef: pvc.hasOurOwnerRef,
       },
+      certificate,
+      secret,
     };
 
     const result = reconcile(state);
@@ -225,6 +234,15 @@ export class Controller {
         break;
       case 'create-pod':
         await this.client.createPod(action.pod);
+        break;
+      case 'create-certificate':
+        await this.client.createCertificate(action.certificate);
+        break;
+      case 'delete-certificate':
+        await this.client.deleteCertificate(`${childName}-buildx`, namespace);
+        break;
+      case 'delete-secret':
+        await this.client.deleteSecret(`${childName}-buildx`, namespace);
         break;
       case 'delete-pod':
         await this.client.deletePod(childName, namespace);
@@ -325,6 +343,9 @@ export async function readPodOrAbsent(
   s3EnvMaxArchiveBytes?: number;
   s3EnvComputerUid?: string;
   persistenceMode?: PersistenceMode;
+  buildxSecretName?: string;
+  buildxEndpointAmd64?: string;
+  buildxEndpointArm64?: string;
 }> {
   try {
     const resp = await core.readNamespacedPod({ name, namespace });
@@ -349,6 +370,8 @@ export async function readPodOrAbsent(
     let s3EnvSnapshotRetention: number | undefined;
     let s3EnvMaxArchiveBytes: number | undefined;
     let s3EnvComputerUid: string | undefined;
+    let buildxEndpointAmd64: string | undefined;
+    let buildxEndpointArm64: string | undefined;
 
     if (pod.spec?.containers && pod.spec.containers.length > 0) {
       const c = pod.spec.containers[0];
@@ -372,6 +395,8 @@ export async function readPodOrAbsent(
       s3EnvMaxArchiveBytes = archiveEnv?.value ? Number(archiveEnv.value) : undefined;
       const uidEnv = env.find((e: { name: string; value?: string; valueFrom?: { fieldRef?: { fieldPath?: string } } }) => e.name === 'OMB_WORKSPACE_S3_COMPUTER_UID');
       s3EnvComputerUid = uidEnv?.value ?? (uidEnv?.valueFrom?.fieldRef?.fieldPath === 'metadata.uid' ? meta?.uid : undefined);
+      buildxEndpointAmd64 = env.find((e: { name: string }) => e.name === 'OMB_BUILDX_AMD64_ENDPOINT')?.value;
+      buildxEndpointArm64 = env.find((e: { name: string }) => e.name === 'OMB_BUILDX_ARM64_ENDPOINT')?.value;
     }
     runtimeClassName = pod.spec?.runtimeClassName;
     serviceAccountName = pod.spec?.serviceAccountName;
@@ -382,6 +407,9 @@ export async function readPodOrAbsent(
     if (wsVol?.persistentVolumeClaim?.claimName) {
       claimName = wsVol.persistentVolumeClaim.claimName;
     }
+
+    const buildxVolume = volumes.find((v: { name: string }) => v.name === 'buildx-client');
+    const buildxSecretName = buildxVolume?.secret?.secretName;
 
     let persistenceMode: PersistenceMode | undefined;
     if (wsVol?.emptyDir) {
@@ -415,11 +443,79 @@ export async function readPodOrAbsent(
       s3EnvMaxArchiveBytes,
       s3EnvComputerUid,
       persistenceMode,
+      buildxSecretName,
+      buildxEndpointAmd64,
+      buildxEndpointArm64,
     };
   } catch (err: unknown) {
     if (is404Error(err)) {
       return { exists: false };
     }
+    throw err;
+  }
+}
+
+export async function readCertificateOrAbsent(
+  customObjects: k8s.CustomObjectsApi,
+  name: string,
+  namespace: string,
+): Promise<{
+  exists: boolean;
+  controllerOwnerUid?: string;
+  ready?: boolean;
+  secretName?: string;
+  commonName?: string;
+  issuerName?: string;
+  issuerKind?: string;
+  issuerGroup?: string;
+}> {
+  try {
+    const certificate = await customObjects.getNamespacedCustomObject({
+      group: 'cert-manager.io',
+      version: 'v1',
+      namespace,
+      plural: 'certificates',
+      name,
+    }) as {
+      metadata?: { ownerReferences?: Array<{ controller?: boolean; uid?: string }> };
+      spec?: {
+        secretName?: string;
+        commonName?: string;
+        issuerRef?: { name?: string; kind?: string; group?: string };
+      };
+      status?: { conditions?: Array<{ type?: string; status?: string }> };
+    };
+    const controllerRef = certificate.metadata?.ownerReferences?.find((ref) => ref.controller === true);
+    const ready = certificate.status?.conditions?.find((condition) => condition.type === 'Ready')?.status === 'True';
+    return {
+      exists: true,
+      controllerOwnerUid: controllerRef?.uid,
+      ready,
+      secretName: certificate.spec?.secretName,
+      commonName: certificate.spec?.commonName,
+      issuerName: certificate.spec?.issuerRef?.name,
+      issuerKind: certificate.spec?.issuerRef?.kind,
+      issuerGroup: certificate.spec?.issuerRef?.group,
+    };
+  } catch (err: unknown) {
+    if (is404Error(err)) return { exists: false };
+    throw err;
+  }
+}
+
+export async function readSecretOrAbsent(
+  core: k8s.CoreV1Api,
+  name: string,
+  namespace: string,
+): Promise<{ exists: boolean; certificateName?: string }> {
+  try {
+    const secret = await core.readNamespacedSecret({ name, namespace });
+    return {
+      exists: true,
+      certificateName: secret.metadata?.annotations?.['cert-manager.io/certificate-name'],
+    };
+  } catch (err: unknown) {
+    if (is404Error(err)) return { exists: false };
     throw err;
   }
 }

@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: openmausbot-builder-amd64
-  namespace: jacopo-binosi
+  namespace: delorean
   labels:
     app: openmausbot-builder
     mxm.buildkit/arch: amd64
@@ -29,6 +29,21 @@ spec:
         - name: buildkitd
           image: moby/buildkit
           imagePullPolicy: IfNotPresent
+          args:
+            - --addr
+            - unix:///run/buildkit/buildkitd.sock
+            - --addr
+            - tcp://0.0.0.0:1234
+            - --tlscacert
+            - /etc/buildkit/tls/ca.crt
+            - --tlscert
+            - /etc/buildkit/tls/tls.crt
+            - --tlskey
+            - /etc/buildkit/tls/tls.key
+          ports:
+            - name: buildkit
+              containerPort: 1234
+              protocol: TCP
           readinessProbe:
             exec:
               command: ["buildctl", "debug", "workers"]
@@ -43,12 +58,28 @@ spec:
               memory: 8Gi
           securityContext:
             privileged: true
+          volumeMounts:
+            - name: server-tls
+              mountPath: /etc/buildkit/tls
+              readOnly: true
+      volumes:
+        - name: server-tls
+          secret:
+            secretName: openmausbot-buildkit-amd64-server-tls
+            defaultMode: 0400
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: openmausbot-builder-arm64
-  namespace: jacopo-binosi
+  namespace: delorean
   labels:
     app: openmausbot-builder
     mxm.buildkit/arch: arm64
@@ -75,6 +106,21 @@ spec:
         - name: buildkitd
           image: moby/buildkit
           imagePullPolicy: IfNotPresent
+          args:
+            - --addr
+            - unix:///run/buildkit/buildkitd.sock
+            - --addr
+            - tcp://0.0.0.0:1234
+            - --tlscacert
+            - /etc/buildkit/tls/ca.crt
+            - --tlscert
+            - /etc/buildkit/tls/tls.crt
+            - --tlskey
+            - /etc/buildkit/tls/tls.key
+          ports:
+            - name: buildkit
+              containerPort: 1234
+              protocol: TCP
           readinessProbe:
             exec:
               command: ["buildctl", "debug", "workers"]
@@ -89,3 +135,19 @@ spec:
               memory: 8Gi
           securityContext:
             privileged: true
+          volumeMounts:
+            - name: server-tls
+              mountPath: /etc/buildkit/tls
+              readOnly: true
+      volumes:
+        - name: server-tls
+          secret:
+            secretName: openmausbot-buildkit-arm64-server-tls
+            defaultMode: 0400
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key

@@ -52,6 +52,11 @@ function mockCoreV1Api() {
       return {};
     }),
 
+    deleteNamespacedSecret: vi.fn(async (_param: unknown) => {
+      calls.push({ method: 'deleteNamespacedSecret', args: _param });
+      return {};
+    }),
+
     deleteNamespacedPod: vi.fn(async (_param: unknown) => {
       calls.push({ method: 'deleteNamespacedPod', args: _param });
       return {};
@@ -115,6 +120,16 @@ function mockCustomObjectsApi() {
 
     listNamespacedCustomObject: vi.fn(async () => {
       return { items: [] };
+    }),
+
+    createNamespacedCustomObject: vi.fn(async (_param: unknown) => {
+      calls.push({ method: 'createNamespacedCustomObject', args: _param });
+      return {};
+    }),
+
+    deleteNamespacedCustomObject: vi.fn(async (_param: unknown) => {
+      calls.push({ method: 'deleteNamespacedCustomObject', args: _param });
+      return {};
     }),
   };
 
@@ -452,6 +467,34 @@ describe('LiveK8sClient', () => {
       expect(body.spec.volumes[0].persistentVolumeClaim.claimName).toBe('data-pvc');
     });
 
+    it('mounts cert-manager Buildx credentials outside the workspace', async () => {
+      const core = mockCoreV1Api();
+      const custom = mockCustomObjectsApi();
+      const client = new LiveK8sClient(createKubeConfig(core, custom), 'test-ns');
+
+      await client.createPod({
+        ...POD_SPEC,
+        buildx: {
+          secretName: 'computer-comp-uid-1-buildx',
+          endpoints: { amd64: 'tcp://builder-amd64.delorean:1234', arm64: 'tcp://builder-arm64.delorean:1234' },
+        },
+      });
+
+      const body = (core._calls[0].args as any).body;
+      const container = body.spec.containers[0];
+      expect(container.volumeMounts[1]).toEqual({
+        name: 'buildx-client', mountPath: '/var/run/secrets/openmausbot/buildx', readOnly: true,
+      });
+      expect(body.spec.volumes[1].secret).toMatchObject({
+        secretName: 'computer-comp-uid-1-buildx',
+        defaultMode: 0o400,
+        items: [{ key: 'ca.crt' }, { key: 'tls.crt' }, { key: 'tls.key' }],
+      });
+      expect(container.env).toContainEqual({ name: 'OMB_BUILDX_AMD64_ENDPOINT', value: 'tcp://builder-amd64.delorean:1234' });
+      expect(container.env).toContainEqual({ name: 'OMB_BUILDX_ARM64_ENDPOINT', value: 'tcp://builder-arm64.delorean:1234' });
+      expect(JSON.stringify(body)).not.toContain('secretKeyRef');
+    });
+
     it('writes the Computer UID literally for S3 drift comparison', async () => {
       const core = mockCoreV1Api();
       const custom = mockCustomObjectsApi();
@@ -469,6 +512,31 @@ describe('LiveK8sClient', () => {
       const body = (core._calls[0].args as any).body;
       const uid = body.spec.containers[0].env.find((e: { name: string }) => e.name === 'OMB_WORKSPACE_S3_COMPUTER_UID');
       expect(uid).toEqual({ name: 'OMB_WORKSPACE_S3_COMPUTER_UID', value: 'computer-uid-1' });
+    });
+  });
+
+  describe('Buildx Certificate', () => {
+    it('creates a client-auth Certificate without handling key material', async () => {
+      const core = mockCoreV1Api();
+      const custom = mockCustomObjectsApi();
+      const client = new LiveK8sClient(createKubeConfig(core, custom), 'test-ns');
+      await client.createCertificate({
+        name: 'computer-comp-uid-1-buildx',
+        namespace: 'test-ns',
+        secretName: 'computer-comp-uid-1-buildx',
+        commonName: 'computer-comp-uid-1.buildx.mausbot.io',
+        issuerRef: { name: 'buildkit-client', kind: 'Issuer', group: 'cert-manager.io' },
+        labels: {},
+        ownerRef: OWNER_REF,
+      });
+      const call = custom._calls[0];
+      expect(call.method).toBe('createNamespacedCustomObject');
+      expect((call.args as any).body.spec).toMatchObject({
+        secretName: 'computer-comp-uid-1-buildx',
+        usages: ['client auth'],
+        privateKey: { algorithm: 'ECDSA', size: 256, rotationPolicy: 'Always' },
+      });
+      expect(JSON.stringify(call.args)).not.toMatch(/tls\.key|ca\.key|PRIVATE KEY/);
     });
   });
 });

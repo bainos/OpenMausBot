@@ -28,8 +28,25 @@ export interface S3PersistenceSpec {
   maxArchiveBytes?: number;
 }
 
+export interface BuildxEndpointSpec {
+  amd64: string;
+  arm64: string;
+}
+
+export interface BuildxCertificateIssuerRef {
+  name: string;
+  kind?: 'Issuer' | 'ClusterIssuer';
+  group?: string;
+}
+
+export interface BuildxSpec {
+  endpoints: BuildxEndpointSpec;
+  certificateIssuerRef: BuildxCertificateIssuerRef;
+}
+
 export interface ComputerClassSpec {
   image: string;
+  buildx?: BuildxSpec;
   resources?: {
     requests?: Record<string, string>;
     limits?: Record<string, string>;

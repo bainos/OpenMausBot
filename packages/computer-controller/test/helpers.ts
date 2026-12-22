@@ -123,6 +123,8 @@ export function makeObservedState(overrides?: Partial<ObservedState>): ObservedS
     pod: { exists: false },
     service: { exists: false },
     pvc: { exists: false },
+    certificate: { exists: false },
+    secret: { exists: false },
     ...overrides,
   };
 }

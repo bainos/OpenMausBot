@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: openmausbot-builder-amd64
+  namespace: delorean
+  labels:
+    app: openmausbot-builder
+    mxm.buildkit/arch: amd64
+    mxm.product: openmausbot
+spec:
+  type: ClusterIP
+  selector:
+    app: openmausbot-builder
+    mxm.buildkit/arch: amd64
+  ports:
+    - name: buildkit
+      port: 1234
+      targetPort: buildkit
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openmausbot-builder-arm64
+  namespace: delorean
+  labels:
+    app: openmausbot-builder
+    mxm.buildkit/arch: arm64
+    mxm.product: openmausbot
+spec:
+  type: ClusterIP
+  selector:
+    app: openmausbot-builder
+    mxm.buildkit/arch: arm64
+  ports:
+    - name: buildkit
+      port: 1234
+      targetPort: buildkit
+      protocol: TCP

@@ -31,7 +31,7 @@ export function renderBuilders(digest, directory = builderDir) {
   const renderedKustomization = renderKustomization(template, digest);
   const temporaryDirectory = mkdtempSync(join(tmpdir(), "openmausbot-builders-"));
   try {
-    for (const file of ["serviceaccount.yaml", "deployments.yaml"]) {
+    for (const file of ["serviceaccount.yaml", "deployments.yaml", "services.yaml"]) {
       cpSync(join(directory, file), join(temporaryDirectory, file));
     }
     writeFileSync(join(temporaryDirectory, "kustomization.yaml"), renderedKustomization);

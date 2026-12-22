@@ -15,11 +15,18 @@ export function validateImagePins(containerfile) {
   if (!/^ARG ECR_HELPER_VERSION=0\.12\.0$/m.test(containerfile)) {
     errors.push("ECR helper version must remain 0.12.0");
   }
-  for (const architecture of ["AMD64", "ARM64"]) {
+  const expectedHelperChecksums = {
+    AMD64: "a22ab6d59dbac777b8fb31984709461da00a4c778b6ae14c8d3729e8d5ded1a6",
+    ARM64: "5bdd30fb6c7a92462f5b454cce1aa906ca7926a6c2e39efad9613a7bf7661fac",
+  };
+  for (const [architecture, expected] of Object.entries(expectedHelperChecksums)) {
     const match = containerfile.match(new RegExp(`^ARG ECR_HELPER_SHA256_${architecture}=(.+)$`, "m"));
-    if (!match || !checksumPattern.test(match[1])) {
-      errors.push(`ECR_HELPER_SHA256_${architecture} must be filled from the signed/checksummed upstream v0.12.0 release`);
+    if (!match || !checksumPattern.test(match[1]) || match[1] !== expected) {
+      errors.push(`ECR_HELPER_SHA256_${architecture} must remain the verified upstream v0.12.0 checksum`);
     }
+  }
+  if (!containerfile.includes("amazon-ecr-credential-helper-releases.s3.us-east-2.amazonaws.com/${ECR_HELPER_VERSION}/linux-${TARGETARCH}/docker-credential-ecr-login")) {
+    errors.push("ECR helper must use the versioned upstream release URL");
   }
   if (errors.length > 0) {
     throw new Error(`builder supply-chain gate blocked:\n- ${errors.join("\n- ")}`);

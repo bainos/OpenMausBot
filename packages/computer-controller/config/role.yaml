@@ -53,6 +53,22 @@ rules:
       - update
       - patch
       - delete
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - get
+      - delete
+  # cert-manager owns key generation and signing; the controller uses only Secret metadata.
+  - apiGroups:
+      - cert-manager.io
+    resources:
+      - certificates
+    verbs:
+      - get
+      - create
+      - delete
   # Networking
   - apiGroups:
       - networking.k8s.io

@@ -1,5 +1,5 @@
 import type { K8sClient } from '../src/reconciler.js';
-import type { OwnerRefSpec, PodSpec, PvcSpec, ServiceSpec, S3PodEnv } from '../src/reconciler.js';
+import type { CertificateSpec, OwnerRefSpec, PodSpec, PvcSpec, ServiceSpec, S3PodEnv } from '../src/reconciler.js';
 import type { PersistenceMode } from '../src/types.js';
 
 export interface FakePvc {
@@ -36,6 +36,11 @@ export interface FakePod {
   s3Env?: S3PodEnv;
   serviceAccountName?: string;
   automountServiceAccountToken?: boolean;
+  buildx?: PodSpec['buildx'];
+}
+
+export interface FakeCertificate extends CertificateSpec {
+  ready?: boolean;
 }
 
 export interface CallRecord {
@@ -47,6 +52,8 @@ export class FakeK8sClient implements K8sClient {
   pvcs = new Map<string, FakePvc>();
   services = new Map<string, FakeService>();
   pods = new Map<string, FakePod>();
+  certificates = new Map<string, FakeCertificate>();
+  secrets = new Set<string>();
   statusPatches: unknown[] = [];
   finalizers = new Map<string, string[]>();
   calls: CallRecord[] = [];
@@ -94,7 +101,23 @@ export class FakeK8sClient implements K8sClient {
       s3Env: spec.s3Env,
       serviceAccountName: spec.serviceAccountName,
       automountServiceAccountToken: spec.automountServiceAccountToken,
+      buildx: spec.buildx,
     });
+  }
+
+  async createCertificate(spec: CertificateSpec): Promise<void> {
+    this.calls.push({ kind: 'create-certificate', args: { name: spec.name } });
+    this.certificates.set(this.key(spec.namespace, spec.name), { ...spec });
+  }
+
+  async deleteCertificate(name: string, namespace: string): Promise<void> {
+    this.calls.push({ kind: 'delete-certificate', args: { name, namespace } });
+    this.certificates.delete(this.key(namespace, name));
+  }
+
+  async deleteSecret(name: string, namespace: string): Promise<void> {
+    this.calls.push({ kind: 'delete-secret', args: { name, namespace } });
+    this.secrets.delete(this.key(namespace, name));
   }
 
   async deletePod(name: string, namespace: string): Promise<void> {
@@ -168,6 +191,8 @@ export class FakeK8sClient implements K8sClient {
     this.pvcs.clear();
     this.services.clear();
     this.pods.clear();
+    this.certificates.clear();
+    this.secrets.clear();
     this.statusPatches = [];
     this.finalizers.clear();
     this.calls = [];

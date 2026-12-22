@@ -171,7 +171,15 @@ describe("Gateway additions", () => {
   });
 
   it("copies gateway source from packages/computer-gateway/src", () => {
-    assert.ok(containerfile.includes("COPY packages/computer-gateway/src /opt/openmausbot/computer-gateway/src"), "Containerfile must copy gateway source");
+    assert.ok(containerfile.includes("COPY packages/computer-gateway/src /opt/openmausbot/packages/computer-gateway/src"), "Containerfile must copy gateway source");
+  });
+
+  it("includes the remote Buildx wrapper without workspace client state", () => {
+    assert.ok(containerfile.includes("COPY packages/computer-gateway/image/remote-buildx.sh /usr/local/bin/openmausbot-remote-buildx"));
+    const wrapper = readFileSync(new URL("remote-buildx.sh", import.meta.url), "utf8");
+    assert.ok(wrapper.includes("--driver remote"));
+    assert.ok(!wrapper.includes("--driver kubernetes"));
+    assert.ok(wrapper.includes('DOCKER_CONFIG="$config_dir"'));
   });
 
   it("has start-computer-gateway.sh with node --experimental-strip-types", () => {

@@ -1,106 +1,164 @@
 # Dedicated OpenMausBot builders
 
-This Kustomize package is the declarative owner of the two OpenMausBot BuildKit
-Deployments and their dedicated ServiceAccount. It does not own or modify the
-shared `kube-builder0` or `kube-builder-arm640` workloads.
+This Kustomize package declares two remote BuildKit builders in `delorean`:
+`openmausbot-builder-amd64` and `openmausbot-builder-arm64`. Each has its own
+Deployment and ClusterIP Service on TCP port 1234. The shared `kube-builder0`
+and `kube-builder-arm640` workloads are not referenced or changed.
 
-**This package is intentionally not build- or apply-ready.** The ECR helper
-checksums and the derived builder image digest are independent release gates.
-Do not build, publish, or apply these resources while either gate is blocked.
+**The source is not apply-ready.** A reviewed multi-architecture image must
+first be built from `image/Containerfile`, published to ECR, scanned, and
+supplied by digest to the local renderer. This repository change does not
+build, publish, deploy, or create infrastructure.
 
-## Identity boundary
+## Identity and API boundary
 
-- Namespace and ServiceAccount: `jacopo-binosi` /
+- Namespace and ServiceAccount: `delorean` /
   `mxm-tf-syst-openmausbot-builder-dev`.
 - IRSA role: `arn:aws:iam::620712484131:role/mxm-tf-syst-openmausbot-builder-dev`.
 - Exact OIDC subject:
-  `system:serviceaccount:jacopo-binosi:mxm-tf-syst-openmausbot-builder-dev`.
-- No Role, RoleBinding, ClusterRole, or ClusterRoleBinding is created. BuildKit
-  needs AWS ECR access through IRSA, not Kubernetes API permissions.
-- The IAM policy, role trust, and centrally managed ServiceAccount annotation
-  are owned and reviewed in the IAM repositories. This package only records
-  the expected workload identity.
+  `system:serviceaccount:delorean:mxm-tf-syst-openmausbot-builder-dev`.
+- The package creates no Role, RoleBinding, ClusterRole, or
+  ClusterRoleBinding. ECR access uses IRSA, not Kubernetes API permissions.
+- Buildx clients use only the `remote` driver. Do not use the `kubernetes`
+  driver, a Kubernetes driver option, or a setup action that creates builder
+  Deployments. Buildx is never an owner or mutator of these Deployments.
 
-The builder identity is separate from runtime, backup, legacy, and per-Computer
-identities. No static AWS keys, ECR passwords, or client-side `docker login`
-credentials belong in this package or its build evidence.
+The IAM policy, role trust, and ServiceAccount annotation remain subject to
+the owning IAM repository's review. No static AWS keys, ECR passwords, or
+client-side `docker login` credentials are accepted here.
 
-## Image supply-chain gate
+## Image pins
 
-`image/Containerfile` pins the approved multi-architecture BuildKit digest and
-`amazon-ecr-credential-helper` 0.12.0. The amd64 and arm64 checksum arguments
-are deliberate placeholders. Before any image build, a supply-chain reviewer
-must obtain both SHA256 values from the signed/checksummed upstream v0.12.0
-release, verify their provenance, replace the placeholders, and retain the
-release/checksum evidence. Do not derive a checksum solely from an unverified
-binary download.
+`image/Containerfile` pins the multi-architecture BuildKit base as
+`moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c`
+and `amazon-ecr-credential-helper` 0.12.0. The architecture-specific binaries
+use the versioned upstream S3 release URL and these upstream-published
+SHA256 files:
 
-Run the offline gate after filling those values:
+- amd64: `a22ab6d59dbac777b8fb31984709461da00a4c778b6ae14c8d3729e8d5ded1a6`
+  (`https://amazon-ecr-credential-helper-releases.s3.us-east-2.amazonaws.com/0.12.0/linux-amd64/docker-credential-ecr-login.sha256`)
+- arm64: `5bdd30fb6c7a92462f5b454cce1aa906ca7926a6c2e39efad9613a7bf7661fac`
+  (`https://amazon-ecr-credential-helper-releases.s3.us-east-2.amazonaws.com/0.12.0/linux-arm64/docker-credential-ecr-login.sha256`)
 
-```sh
-node deploy/kubernetes/builders/validate-pins.mjs
+Run `node deploy/kubernetes/builders/validate-pins.mjs` for the offline drift
+check. This validates repository pins, not upstream signature provenance or
+the derived image's vulnerability status.
+
+## mTLS contract
+
+Each Deployment mounts an existing Secret, projects exactly `ca.crt`,
+`tls.crt`, and `tls.key` read-only with mode 0400, and starts `buildkitd` with
+`--tlscacert`, `--tlscert`, and `--tlskey`:
+
+- `openmausbot-buildkit-amd64-server-tls`
+- `openmausbot-buildkit-arm64-server-tls`
+
+The package deliberately does not create those Secrets. Their server
+certificates must include the corresponding Service DNS name and be signed by
+the client CA. The endpoints are:
+
+```text
+tcp://openmausbot-builder-amd64.delorean.svc.cluster.local:1234
+tcp://openmausbot-builder-arm64.delorean.svc.cluster.local:1234
 ```
 
-A successful gate means only that the pins are complete and unchanged, not
-that upstream provenance has been reviewed. Publish the reviewed image as
-`buildkit-v0.35.2-ecr-helper-0.12.0-<full-build-commit>` in
-`syst/openmausbot`, scan it, record its full digest, and deploy only by digest.
-The existing authenticated builder path is the one transitional bootstrap
-exception; it is not permission to use `mxm-engineers-admin` for later builds.
+A ComputerClass opts into automatic client provisioning with cert-manager:
 
-## Local render
-
-The renderer uses local `kubectl kustomize` only; it does not contact a
-cluster. It runs the supply-chain gate first and refuses to emit manifests
-while either helper checksum is a placeholder. A complete lowercase SHA256
-deployment digest is also mandatory:
-
-```sh
-BUILDER_IMAGE_DIGEST="sha256:<64-lowercase-hex-characters>" \
-  node deploy/kubernetes/builders/render.mjs > /tmp/openmausbot-builders.yaml
+```yaml
+apiVersion: mausbot.io/v1alpha1
+kind: ComputerClass
+metadata:
+  name: linux-desktop-s3
+  namespace: delorean
+spec:
+  # Keep the existing image, resources, and persistence fields unchanged.
+  buildx:
+    endpoints:
+      amd64: tcp://openmausbot-builder-amd64.delorean.svc.cluster.local:1234
+      arm64: tcp://openmausbot-builder-arm64.delorean.svc.cluster.local:1234
+    certificateIssuerRef:
+      name: openmausbot-buildkit-client
+      kind: Issuer
 ```
 
-Do not apply the output until every owner gate below is recorded. The source
-Deployment image is deliberately replaced by Kustomize; applying
-`deployments.yaml` directly would bypass the derived-image requirement and is
-forbidden.
+For each running Computer, the controller creates a cert-manager Certificate
+named `computer-<uid>-buildx`, with ECDSA P-256 private-key rotation and only
+the `client auth` usage. cert-manager generates and signs the key and writes
+the same-named Secret. The controller reads only Certificate status and
+Secret metadata, never Secret data. Once issuance is Ready, it mounts only
+`ca.crt`, `tls.crt`, and `tls.key` at
+`/var/run/secrets/openmausbot/buildx`, outside `/home/cua/workspace`, and adds
+the two non-secret endpoint environment variables. A new Computer therefore
+needs no human certificate step.
 
-## Exact owner-review gate
+Stopping a Computer retains its credential for restart. Deleting it deletes
+both the Certificate and credential Secret. Removing `spec.buildx` also
+removes the credential and recreates the Pod without access. The controller
+cannot create Secrets and uses no Secret data; cert-manager and the referenced
+Issuer are prerequisites and live qualification gates.
 
-Rollout requires all of the following as separate, recorded approvals:
+## Developer and CI invocation
 
-1. **Identity and Access / `@Musixmatchdev/system-team-admin`:** review the IAM
-   policy and exact single-subject IRSA trust, then the central ServiceAccount
-   ARN binding. Reject wildcards, additional subjects/namespaces, shared-role
-   inheritance, and any Kubernetes RBAC binding for this ServiceAccount.
-2. **Infrastructure Resources / ECR owners, including
-   `@Musixmatchdev/devops` and `@Musixmatchdev/system-team-admin`:** review the
-   opt-in module change, repository import/exclusion decision, and a
-   non-replacing plan before immutability and scanning are enabled.
-3. **Platform/security owner:** approve privileged BuildKit on `app-batch`, the
-   2 CPU/4 GiB requests and 4 CPU/8 GiB limits, both architectures, and every
-   principal allowed to create or mutate Pods in `jacopo-binosi`. Require a
-   dedicated namespace/admission control if that writer set is not acceptable.
-   `network.host` remains forbidden without a separate security exception.
-4. **Supply-chain reviewer:** approve the upstream helper checksum evidence,
-   the pinned Containerfile, the resulting image digest, both architectures,
-   and an owner-acceptable vulnerability scan.
-5. **OpenMausBot owner:** approve this Kustomize package as the builder owner,
-   the rendered digest-only manifests, and the isolated-fixture validation
-   evidence before any rollout. Existing shared builders remain unchanged for
-   rollback.
+The gateway image includes `/usr/local/bin/openmausbot-remote-buildx`. From a
+Computer using the class above, clone and edit normally, then run:
 
-These local files do not satisfy IAM, ECR, platform, supply-chain, scan,
-CloudTrail, immutable-tag, or isolated-fixture runtime gates.
+```sh
+openmausbot-remote-buildx amd64 --push -t 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot:TAG .
+openmausbot-remote-buildx arm64 --push -t 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot:TAG .
+```
+
+CI uses the same command in a Computer Pod; do not copy a developer's
+certificate into CI. The wrapper selects the endpoint, verifies that all
+three mounted files are readable, creates a remote builder with `cacert`,
+`cert`, and `key` driver options, and runs `docker buildx build`. Its
+`DOCKER_CONFIG` is a private temporary directory removed on exit. It does not
+print key contents, write client state into the checkout, or persist
+certificates in an image. Build arguments and logs must likewise not contain
+credentials.
+
+For a checkout of this repository outside the image, invoke
+`packages/computer-gateway/image/remote-buildx.sh` with the same mounted Secret
+and environment contract.
 
 ## Offline verification
 
 ```sh
 node --test deploy/kubernetes/builders/pins.test.mjs
 node deploy/kubernetes/builders/verify.mjs
+corepack pnpm --dir packages/computer-controller test
+corepack pnpm --dir packages/computer-controller check
 ```
 
-The tests parse/render only local files. They verify the identity boundary,
-lack of RBAC and static credentials, resource and scheduling declarations,
-digest-only rendering, and expected rejection of incomplete supply-chain pins.
-They never start a build, release, deployment, or infrastructure workflow.
+The builder tests use local `kubectl kustomize`; they do not contact a
+cluster. Controller tests use fake Kubernetes clients.
+
+## Render and live qualification gates
+
+Render locally only after the derived image digest is approved:
+
+```sh
+BUILDER_IMAGE_DIGEST="sha256:<64-lowercase-hex-characters>" \
+  node deploy/kubernetes/builders/render.mjs > /tmp/openmausbot-builders.yaml
+```
+
+Do not apply `deployments.yaml` directly: its stock image name is a
+Kustomize placeholder. Before any live apply or build qualification, record:
+
+1. IAM approval for the exact single-subject IRSA trust and ECR-only policy;
+   confirm the ServiceAccount has no Kubernetes RBAC binding.
+2. Platform/security approval for privileged BuildKit on `app-batch`, both
+   architectures, and the 2 CPU/4 GiB requests and 4 CPU/8 GiB limits.
+3. Supply-chain approval of the upstream helper checksum evidence, derived
+   multi-architecture image, full digest, and vulnerability scan.
+4. cert-manager/Issuer availability, client-auth issuance, server SANs, CA
+   agreement, Secret modes, and rejection of a missing or wrong client
+   certificate. Confirm no plaintext endpoint works.
+5. An isolated Computer fixture proving automatic Certificate and Secret
+   creation, clone/edit/amd64/arm64 builds, temporary Buildx state cleanup,
+   and credential deletion with the Computer. Inspect logs and the workspace
+   for credential absence.
+6. `kubectl apply --dry-run=server` and admission/policy approval of the exact
+   rendered manifests, followed by owner approval for the live apply.
+
+No local test is evidence of ECR push authorization, scheduling, mTLS
+handshake, build success, or production rollout.

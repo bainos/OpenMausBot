@@ -5,6 +5,7 @@ import {
   type ComputerCondition,
   type ComputerStatus,
   type DesiredState,
+  type BuildxSpec,
   type PersistenceMode,
   type Phase,
   type ReclaimPolicy,
@@ -21,6 +22,9 @@ export interface K8sClient {
   createPvc(spec: PvcSpec): Promise<void>;
   createService(spec: ServiceSpec): Promise<void>;
   createPod(spec: PodSpec): Promise<void>;
+  createCertificate(spec: CertificateSpec): Promise<void>;
+  deleteCertificate(name: string, namespace: string): Promise<void>;
+  deleteSecret(name: string, namespace: string): Promise<void>;
   deletePod(name: string, namespace: string): Promise<void>;
   deleteService(name: string, namespace: string): Promise<void>;
   deletePvc(name: string, namespace: string): Promise<void>;
@@ -35,6 +39,9 @@ export type Action =
   | { kind: 'create-pvc'; pvc: PvcSpec }
   | { kind: 'create-service'; service: ServiceSpec }
   | { kind: 'create-pod'; pod: PodSpec }
+  | { kind: 'create-certificate'; certificate: CertificateSpec }
+  | { kind: 'delete-certificate' }
+  | { kind: 'delete-secret' }
   | { kind: 'delete-pod' }
   | { kind: 'delete-service' }
   | { kind: 'delete-pvc' }
@@ -71,6 +78,28 @@ export interface S3PodEnv {
   computerUid: string;
 }
 
+export interface CertificateSpec {
+  name: string;
+  namespace: string;
+  secretName: string;
+  commonName: string;
+  issuerRef: {
+    name: string;
+    kind: string;
+    group: string;
+  };
+  labels: Record<string, string>;
+  ownerRef: OwnerRefSpec;
+}
+
+export interface BuildxPodSpec {
+  secretName: string;
+  endpoints: {
+    amd64: string;
+    arm64: string;
+  };
+}
+
 export interface PodSpec {
   name: string;
   namespace: string;
@@ -86,6 +115,7 @@ export interface PodSpec {
   s3Env?: S3PodEnv;
   serviceAccountName?: string;
   automountServiceAccountToken?: boolean;
+  buildx?: BuildxPodSpec;
 }
 
 export interface OwnerRefSpec {
@@ -124,6 +154,25 @@ export interface ObservedChildPod {
   s3EnvSnapshotRetention?: number;
   s3EnvMaxArchiveBytes?: number;
   s3EnvComputerUid?: string;
+  buildxSecretName?: string;
+  buildxEndpointAmd64?: string;
+  buildxEndpointArm64?: string;
+}
+
+export interface ObservedChildCertificate {
+  exists: boolean;
+  controllerOwnerUid?: string;
+  ready?: boolean;
+  secretName?: string;
+  commonName?: string;
+  issuerName?: string;
+  issuerKind?: string;
+  issuerGroup?: string;
+}
+
+export interface ObservedChildSecret {
+  exists: boolean;
+  certificateName?: string;
 }
 
 export interface ObservedChildService {
@@ -145,6 +194,8 @@ export interface ObservedState {
   pod: ObservedChildPod;
   service: ObservedChildService;
   pvc: ObservedChildPvc;
+  certificate: ObservedChildCertificate;
+  secret: ObservedChildSecret;
 }
 
 export interface ReconcileResult {
@@ -190,6 +241,45 @@ function status(
 
 function childName(uid: string): string {
   return `computer-${uid}`;
+}
+
+function buildxCredentialName(uid: string): string {
+  return `${childName(uid)}-buildx`;
+}
+
+function desiredCertificate(computer: Computer, buildx: BuildxSpec): CertificateSpec {
+  const uid = computer.metadata?.uid ?? '';
+  const name = buildxCredentialName(uid);
+  return {
+    name,
+    namespace: computer.metadata?.namespace ?? 'default',
+    secretName: name,
+    commonName: `computer-${uid}.buildx.mausbot.io`,
+    issuerRef: {
+      name: buildx.certificateIssuerRef.name,
+      kind: buildx.certificateIssuerRef.kind ?? 'Issuer',
+      group: buildx.certificateIssuerRef.group ?? 'cert-manager.io',
+    },
+    labels: commonLabels(uid),
+    ownerRef: ownerRef(computer),
+  };
+}
+
+function validateBuildxConfig(buildx: BuildxSpec): string | null {
+  if (!buildx.certificateIssuerRef.name) return 'spec.buildx.certificateIssuerRef.name is required';
+  for (const architecture of ['amd64', 'arm64'] as const) {
+    const endpoint = buildx.endpoints?.[architecture];
+    if (!endpoint) return `spec.buildx.endpoints.${architecture} is required`;
+    try {
+      const url = new URL(endpoint);
+      if (url.protocol !== 'tcp:' || !url.hostname || !url.port || url.username || url.password || url.pathname !== '' || url.search || url.hash) {
+        return `spec.buildx.endpoints.${architecture} must be a tcp://host:port endpoint without credentials or paths`;
+      }
+    } catch {
+      return `spec.buildx.endpoints.${architecture} must be a valid tcp://host:port endpoint`;
+    }
+  }
+  return null;
 }
 
 function endpoint(uid: string, namespace: string): string {
@@ -269,6 +359,7 @@ function desiredPodSpec(
   s3Env?: S3PodEnv;
   serviceAccountName?: string;
   automountServiceAccountToken?: boolean;
+  buildx?: BuildxPodSpec;
 } {
   const clsSpec = computerClass.spec;
   const mode = persistenceMode(clsSpec);
@@ -281,6 +372,13 @@ function desiredPodSpec(
     claimName: computer.spec?.persistence?.claimName ?? '',
     persistenceMode: mode,
   };
+
+  if (clsSpec?.buildx) {
+    result.buildx = {
+      secretName: buildxCredentialName(uid),
+      endpoints: clsSpec.buildx.endpoints,
+    };
+  }
 
   if (mode === 'S3') {
     const s3 = s3Config(clsSpec);
@@ -378,6 +476,35 @@ function reconcileRunning(
   const labels = commonLabels(uid);
   const or = ownerRef(state.computer);
   const s3 = isS3Mode(clsSpec);
+  const buildx = clsSpec.buildx;
+
+  if (buildx) {
+    const validationError = validateBuildxConfig(buildx);
+    if (validationError) {
+      actions.push({
+        kind: 'patch-status',
+        status: status('Failed', condition('False', 'InvalidBuildxConfig', validationError, gen), gen),
+      });
+      return actions;
+    }
+    const credentialReady = reconcileBuildxCredential(state, buildx, uid, gen, actions);
+    if (!credentialReady) return actions;
+  } else if (state.certificate.exists || state.secret.exists) {
+    if (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
+      actions.push({ kind: 'delete-certificate' });
+    }
+    if (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) {
+      actions.push({ kind: 'delete-secret' });
+    }
+    if (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) {
+      actions.push({ kind: 'delete-pod' });
+    }
+    actions.push({
+      kind: 'patch-status',
+      status: status('Pending', condition('False', 'BuildxCredentialRemoved', 'Removing Buildx credentials after class configuration changed', gen), gen),
+    });
+    return actions;
+  }
 
   if (s3) {
     // Validate S3 config before proceeding
@@ -465,6 +592,13 @@ function reconcileRunning(
       gatewayTokenHash: spec.gatewayTokenHash,
     };
 
+    if (buildx) {
+      podSpec.buildx = {
+        secretName: buildxCredentialName(uid),
+        endpoints: buildx.endpoints,
+      };
+    }
+
     if (s3) {
       const s3cfg = clsSpec.persistence.s3!;
       podSpec.persistenceMode = 'S3';
@@ -522,6 +656,9 @@ function reconcileRunning(
         state.pod.s3EnvSnapshotRetention !== desired.s3Env?.snapshotRetention && 's3EnvSnapshotRetention',
         state.pod.s3EnvMaxArchiveBytes !== desired.s3Env?.maxArchiveBytes && 's3EnvMaxArchiveBytes',
         state.pod.s3EnvComputerUid !== desired.s3Env?.computerUid && 's3EnvComputerUid',
+        state.pod.buildxSecretName !== desired.buildx?.secretName && 'buildxSecretName',
+        state.pod.buildxEndpointAmd64 !== desired.buildx?.endpoints.amd64 && 'buildxEndpointAmd64',
+        state.pod.buildxEndpointArm64 !== desired.buildx?.endpoints.arm64 && 'buildxEndpointArm64',
       ].filter((reason): reason is string => typeof reason === 'string');
 
       if (driftReasons.length > 0) {
@@ -569,6 +706,58 @@ function reconcileRunning(
   }
 
   return actions;
+}
+
+function reconcileBuildxCredential(
+  state: ObservedState,
+  buildx: BuildxSpec,
+  uid: string,
+  gen: number | undefined,
+  actions: Action[],
+): boolean {
+  const desired = desiredCertificate(state.computer, buildx);
+  const pending = (reason: string, message: string): false => {
+    actions.push({ kind: 'patch-status', status: status('Pending', condition('False', reason, message, gen), gen) });
+    return false;
+  };
+
+  if (!state.certificate.exists) {
+    if (state.secret.exists) actions.push({ kind: 'delete-secret' });
+    actions.push({ kind: 'create-certificate', certificate: desired });
+    return pending('BuildxCredentialPending', 'Requesting a per-Computer Buildx client certificate');
+  }
+  if (!isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
+    actions.push({
+      kind: 'patch-status',
+      status: status('Failed', condition('False', 'OwnerConflict', `Certificate ${desired.name} is not owned by this Computer`, gen), gen),
+    });
+    return false;
+  }
+  const drift = state.certificate.secretName !== desired.secretName ||
+    state.certificate.commonName !== desired.commonName ||
+    state.certificate.issuerName !== desired.issuerRef.name ||
+    (state.certificate.issuerKind ?? 'Issuer') !== desired.issuerRef.kind ||
+    (state.certificate.issuerGroup ?? 'cert-manager.io') !== desired.issuerRef.group;
+  if (drift) {
+    actions.push({ kind: 'delete-certificate' });
+    if (state.secret.exists) actions.push({ kind: 'delete-secret' });
+    if (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) actions.push({ kind: 'delete-pod' });
+    return pending('BuildxCredentialPending', 'Recreating the Buildx client certificate after issuer drift');
+  }
+  if (!state.certificate.ready) {
+    return pending('BuildxCredentialPending', 'Waiting for cert-manager to issue the Buildx client certificate');
+  }
+  if (!state.secret.exists) {
+    return pending('BuildxCredentialPending', 'Waiting for the Buildx client credential Secret');
+  }
+  if (state.secret.certificateName !== desired.name) {
+    actions.push({
+      kind: 'patch-status',
+      status: status('Failed', condition('False', 'OwnerConflict', `Secret ${desired.secretName} is not associated with Certificate ${desired.name}`, gen), gen),
+    });
+    return false;
+  }
+  return true;
 }
 
 function reconcileStopped(
@@ -687,6 +876,13 @@ function reconcileDeleted(
     actions.push({ kind: 'delete-service' });
   }
 
+  if (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
+    actions.push({ kind: 'delete-certificate' });
+  }
+  if (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) {
+    actions.push({ kind: 'delete-secret' });
+  }
+
   // S3 mode: no PVC actions in Deleted (PVC doesn't exist)
   // PVC mode: existing behavior
   if (state.pvc.exists) {
@@ -703,6 +899,8 @@ function reconcileDeleted(
 
   const childrenBlocking =
     state.pod.exists || state.service.exists ||
+    (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) ||
+    (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) ||
     (reclaimPolicy === 'Delete' && state.pvc.exists);
 
   if (childrenBlocking) {
@@ -743,6 +941,13 @@ function doCleanup(
     }
   }
 
+  if (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
+    actions.push({ kind: 'delete-certificate' });
+  }
+  if (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) {
+    actions.push({ kind: 'delete-secret' });
+  }
+
   // S3 mode: no PVC cleanup actions (PVC doesn't exist)
   if (state.pvc.exists && state.pvc.hasOurOwnerRef) {
     const reclaimPolicy: ReclaimPolicy =
@@ -757,6 +962,8 @@ function doCleanup(
   const childrenBlocking =
     (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) ||
     (state.service.exists && isOwnedByUs(state.service.controllerOwnerUid, uid)) ||
+    (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) ||
+    (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) ||
     (state.pvc.exists && state.pvc.hasOurOwnerRef);
 
   if (childrenBlocking) {

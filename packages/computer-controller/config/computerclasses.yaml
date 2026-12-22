@@ -36,6 +36,41 @@ spec:
                 - resources
                 - persistence
               properties:
+                buildx:
+                  type: object
+                  required:
+                    - endpoints
+                    - certificateIssuerRef
+                  properties:
+                    endpoints:
+                      type: object
+                      required:
+                        - amd64
+                        - arm64
+                      properties:
+                        amd64:
+                          type: string
+                          pattern: ^tcp://[^/@]+:[0-9]+$
+                        arm64:
+                          type: string
+                          pattern: ^tcp://[^/@]+:[0-9]+$
+                    certificateIssuerRef:
+                      type: object
+                      required:
+                        - name
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        kind:
+                          type: string
+                          enum:
+                            - Issuer
+                            - ClusterIssuer
+                          default: Issuer
+                        group:
+                          type: string
+                          default: cert-manager.io
                 image:
                   type: string
                   minLength: 1
