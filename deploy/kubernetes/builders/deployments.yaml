@@ -7,6 +7,9 @@ metadata:
     app: openmausbot-builder
     mxm.buildkit/arch: amd64
     mxm.owner: jacopo.binosi_musixmatch.com
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
     mxm.product: openmausbot
 spec:
   replicas: 1
@@ -21,6 +24,10 @@ spec:
         mxm.kubernetes/node-pool: app-batch
       labels:
         app: openmausbot-builder
+        mxm.team: core
+        mxm.context: delorean
+        mxm.app: openmausbot-builder
+        mxm.product: openmausbot
         mxm.buildkit/arch: amd64
     spec:
       serviceAccountName: mxm-tf-syst-openmausbot-builder-dev
@@ -104,6 +111,9 @@ metadata:
     app: openmausbot-builder
     mxm.buildkit/arch: arm64
     mxm.owner: jacopo.binosi_musixmatch.com
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
     mxm.product: openmausbot
 spec:
   replicas: 1
@@ -118,6 +128,10 @@ spec:
         mxm.kubernetes/node-pool: app-batch
       labels:
         app: openmausbot-builder
+        mxm.team: core
+        mxm.context: delorean
+        mxm.app: openmausbot-builder
+        mxm.product: openmausbot
         mxm.buildkit/arch: arm64
     spec:
       serviceAccountName: mxm-tf-syst-openmausbot-builder-dev

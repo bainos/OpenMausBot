@@ -3,6 +3,11 @@ kind: Issuer
 metadata:
   name: openmausbot-buildkit-selfsigned
   namespace: delorean
+  labels:
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
+    mxm.product: openmausbot
 spec:
   selfSigned: {}
 ---
@@ -11,6 +16,11 @@ kind: Certificate
 metadata:
   name: openmausbot-buildkit-ca
   namespace: delorean
+  labels:
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
+    mxm.product: openmausbot
 spec:
   secretName: openmausbot-buildkit-ca
   isCA: true
@@ -31,6 +41,11 @@ kind: Issuer
 metadata:
   name: openmausbot-buildkit-ca
   namespace: delorean
+  labels:
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
+    mxm.product: openmausbot
 spec:
   ca:
     secretName: openmausbot-buildkit-ca
@@ -40,6 +55,11 @@ kind: Certificate
 metadata:
   name: openmausbot-buildkit-amd64-server
   namespace: delorean
+  labels:
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
+    mxm.product: openmausbot
 spec:
   secretName: openmausbot-buildkit-amd64-server-tls
   commonName: openmausbot-builder-amd64.delorean.svc.cluster.local
@@ -66,6 +86,11 @@ kind: Certificate
 metadata:
   name: openmausbot-buildkit-arm64-server
   namespace: delorean
+  labels:
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
+    mxm.product: openmausbot
 spec:
   secretName: openmausbot-buildkit-arm64-server-tls
   commonName: openmausbot-builder-arm64.delorean.svc.cluster.local

@@ -6,6 +6,9 @@ metadata:
   labels:
     app: openmausbot-builder
     mxm.buildkit/arch: amd64
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
     mxm.product: openmausbot
 spec:
   type: ClusterIP
@@ -26,6 +29,9 @@ metadata:
   labels:
     app: openmausbot-builder
     mxm.buildkit/arch: arm64
+    mxm.team: core
+    mxm.context: delorean
+    mxm.app: openmausbot-builder
     mxm.product: openmausbot
 spec:
   type: ClusterIP

@@ -37,6 +37,23 @@ assert(serviceAccount.includes("eks.amazonaws.com/role-arn: arn:aws:iam::6207124
 assert(!/kind: (Cluster)?Role(Binding)?\b/.test(builderManifests), "no Kubernetes RBAC for the builder ServiceAccount");
 assert(!/(kind: Secret|stringData:|secretKeyRef|AWS_ACCESS_KEY|AWS_SECRET_ACCESS_KEY|docker login)/.test(builderManifests), "no inline or static credentials");
 
+const builderLabels = {
+  "mxm.team: core": 4,
+  "mxm.context: delorean": 4,
+  "mxm.app: openmausbot-builder": 4,
+  "mxm.product: openmausbot": 4,
+};
+for (const [label, deploymentCount] of Object.entries(builderLabels)) {
+  assert((deployments.match(new RegExp(label.replaceAll(".", "\\."), "g")) || []).length === deploymentCount, `${label} on both Deployments and both Pod templates`);
+  assert((services.match(new RegExp(label.replaceAll(".", "\\."), "g")) || []).length === 2, `${label} on both Services`);
+  assert((pki.match(new RegExp(label.replaceAll(".", "\\."), "g")) || []).length === 5, `${label} on all five PKI resources`);
+}
+assert((serviceAccount.match(/mxm.team: core/g) || []).length === 1, "ServiceAccount has mxm.team");
+assert((serviceAccount.match(/mxm.context: delorean/g) || []).length === 1, "ServiceAccount has mxm.context");
+assert((serviceAccount.match(/mxm.app: openmausbot-builder/g) || []).length === 1, "ServiceAccount has mxm.app");
+assert((serviceAccount.match(/mxm.product: openmausbot/g) || []).length === 1, "ServiceAccount preserves mxm.product");
+assert((deployments.match(/mxm.owner: jacopo.binosi_musixmatch.com/g) || []).length === 2, "existing owner labels are preserved");
+
 for (const architecture of ["amd64", "arm64"]) {
   assert(deployments.includes(`name: openmausbot-builder-${architecture}`), `${architecture} Deployment`);
   assert(services.includes(`name: openmausbot-builder-${architecture}`), `${architecture} Service`);
@@ -100,6 +117,9 @@ try {
   rmSync(renderFixture, { recursive: true, force: true });
 }
 assert(!/\$\{(BUILDER|CONTROLLER)_IMAGE_DIGEST\}/.test(rendered), "render leaves no image digest placeholders");
+for (const label of Object.keys(builderLabels)) {
+  assert((rendered.match(new RegExp(label.replaceAll(".", "\\."), "g")) || []).length === 12, `${label} covers every builder Deployment, Pod template, Service, ServiceAccount, and PKI resource`);
+}
 assert((rendered.match(new RegExp(`image: 620712484131\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/syst/openmausbot@${digest}`, "g")) || []).length === 4, "builder and renewal sidecar images use the exact ECR digest");
 assert(rendered.includes(`image: 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot/controller@${controllerDigest}`), "controller uses its approved image digest");
 assert(!rendered.includes("image: moby/buildkit"), "render cannot deploy the stock BuildKit image");
