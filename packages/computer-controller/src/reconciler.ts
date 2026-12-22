@@ -161,6 +161,7 @@ export interface ObservedChildPod {
 
 export interface ObservedChildCertificate {
   exists: boolean;
+  uid?: string;
   controllerOwnerUid?: string;
   ready?: boolean;
   secretName?: string;
@@ -173,6 +174,8 @@ export interface ObservedChildCertificate {
 export interface ObservedChildSecret {
   exists: boolean;
   certificateName?: string;
+  certificateOwnerName?: string;
+  certificateOwnerUid?: string;
 }
 
 export interface ObservedChildService {
@@ -493,7 +496,7 @@ function reconcileRunning(
     if (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
       actions.push({ kind: 'delete-certificate' });
     }
-    if (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) {
+    if (isManagedBuildxSecret(state, uid)) {
       actions.push({ kind: 'delete-secret' });
     }
     if (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) {
@@ -708,6 +711,17 @@ function reconcileRunning(
   return actions;
 }
 
+function isManagedBuildxSecret(state: ObservedState, uid: string): boolean {
+  const name = buildxCredentialName(uid);
+  if (!state.secret.exists || state.secret.certificateName !== name || state.secret.certificateOwnerName !== name) {
+    return false;
+  }
+  if (!state.certificate.exists) return true;
+  return isOwnedByUs(state.certificate.controllerOwnerUid, uid) &&
+    state.certificate.uid !== undefined &&
+    state.secret.certificateOwnerUid === state.certificate.uid;
+}
+
 function reconcileBuildxCredential(
   state: ObservedState,
   buildx: BuildxSpec,
@@ -722,7 +736,7 @@ function reconcileBuildxCredential(
   };
 
   if (!state.certificate.exists) {
-    if (state.secret.exists) actions.push({ kind: 'delete-secret' });
+    if (isManagedBuildxSecret(state, uid)) actions.push({ kind: 'delete-secret' });
     actions.push({ kind: 'create-certificate', certificate: desired });
     return pending('BuildxCredentialPending', 'Requesting a per-Computer Buildx client certificate');
   }
@@ -740,7 +754,7 @@ function reconcileBuildxCredential(
     (state.certificate.issuerGroup ?? 'cert-manager.io') !== desired.issuerRef.group;
   if (drift) {
     actions.push({ kind: 'delete-certificate' });
-    if (state.secret.exists) actions.push({ kind: 'delete-secret' });
+    if (isManagedBuildxSecret(state, uid)) actions.push({ kind: 'delete-secret' });
     if (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) actions.push({ kind: 'delete-pod' });
     return pending('BuildxCredentialPending', 'Recreating the Buildx client certificate after issuer drift');
   }
@@ -750,7 +764,7 @@ function reconcileBuildxCredential(
   if (!state.secret.exists) {
     return pending('BuildxCredentialPending', 'Waiting for the Buildx client credential Secret');
   }
-  if (state.secret.certificateName !== desired.name) {
+  if (!isManagedBuildxSecret(state, uid)) {
     actions.push({
       kind: 'patch-status',
       status: status('Failed', condition('False', 'OwnerConflict', `Secret ${desired.secretName} is not associated with Certificate ${desired.name}`, gen), gen),
@@ -879,7 +893,7 @@ function reconcileDeleted(
   if (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
     actions.push({ kind: 'delete-certificate' });
   }
-  if (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) {
+  if (isManagedBuildxSecret(state, uid)) {
     actions.push({ kind: 'delete-secret' });
   }
 
@@ -900,7 +914,7 @@ function reconcileDeleted(
   const childrenBlocking =
     state.pod.exists || state.service.exists ||
     (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) ||
-    (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) ||
+    isManagedBuildxSecret(state, uid) ||
     (reclaimPolicy === 'Delete' && state.pvc.exists);
 
   if (childrenBlocking) {
@@ -944,7 +958,7 @@ function doCleanup(
   if (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) {
     actions.push({ kind: 'delete-certificate' });
   }
-  if (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) {
+  if (isManagedBuildxSecret(state, uid)) {
     actions.push({ kind: 'delete-secret' });
   }
 
@@ -963,7 +977,7 @@ function doCleanup(
     (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) ||
     (state.service.exists && isOwnedByUs(state.service.controllerOwnerUid, uid)) ||
     (state.certificate.exists && isOwnedByUs(state.certificate.controllerOwnerUid, uid)) ||
-    (state.secret.exists && state.secret.certificateName === buildxCredentialName(uid)) ||
+    isManagedBuildxSecret(state, uid) ||
     (state.pvc.exists && state.pvc.hasOurOwnerRef);
 
   if (childrenBlocking) {

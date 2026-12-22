@@ -15,7 +15,7 @@ function buildxClass() {
       ...makeClass().spec!,
       buildx: {
         endpoints: { ...endpoints },
-        certificateIssuerRef: { name: 'openmausbot-buildkit-client', kind: 'Issuer' },
+        certificateIssuerRef: { name: 'openmausbot-buildkit-ca', kind: 'Issuer' },
       },
     },
   });
@@ -25,15 +25,21 @@ function readyCredential(): Pick<ObservedState, 'certificate' | 'secret'> {
   return {
     certificate: {
       exists: true,
+      uid: 'certificate-uid-1',
       controllerOwnerUid: UID,
       ready: true,
       secretName: CREDENTIAL_NAME,
       commonName: `computer-${UID}.buildx.mausbot.io`,
-      issuerName: 'openmausbot-buildkit-client',
+      issuerName: 'openmausbot-buildkit-ca',
       issuerKind: 'Issuer',
       issuerGroup: 'cert-manager.io',
     },
-    secret: { exists: true, certificateName: CREDENTIAL_NAME },
+    secret: {
+      exists: true,
+      certificateName: CREDENTIAL_NAME,
+      certificateOwnerName: CREDENTIAL_NAME,
+      certificateOwnerUid: 'certificate-uid-1',
+    },
   };
 }
 
@@ -50,7 +56,7 @@ describe('per-Computer Buildx credentials', () => {
       certificate: {
         name: CREDENTIAL_NAME,
         secretName: CREDENTIAL_NAME,
-        issuerRef: { name: 'openmausbot-buildkit-client', kind: 'Issuer', group: 'cert-manager.io' },
+        issuerRef: { name: 'openmausbot-buildkit-ca', kind: 'Issuer', group: 'cert-manager.io' },
         ownerRef: { uid: UID, controller: true },
       },
     });
@@ -119,6 +125,30 @@ describe('per-Computer Buildx credentials', () => {
       },
     }));
     expect(action(result, 'delete-pod')).toBeDefined();
+  });
+
+  it('deletes only a cert-manager-owned stale Secret when the Certificate is absent', () => {
+    const credential = readyCredential();
+    credential.certificate = { exists: false };
+    const managed = reconcile(makeObservedState({ computerClass: buildxClass(), ...credential }));
+    expect(action(managed, 'delete-secret')).toBeDefined();
+    credential.secret.certificateOwnerName = 'another-certificate';
+    const unrelated = reconcile(makeObservedState({ computerClass: buildxClass(), ...credential }));
+    expect(action(unrelated, 'delete-secret')).toBeUndefined();
+  });
+
+  it('refuses to delete a same-named Secret without cert-manager ownership and annotation', () => {
+    for (const mutate of [
+      (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateName = 'another-certificate'; },
+      (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateOwnerName = 'another-certificate'; },
+      (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateOwnerUid = 'another-certificate-uid'; },
+    ]) {
+      const credential = readyCredential();
+      mutate(credential);
+      const computer = makeComputer({ metadata: { ...makeComputer().metadata, deletionTimestamp: new Date(), finalizers: ['mausbot.io/computer-cleanup'] } });
+      const result = reconcile(makeObservedState({ computer, computerClass: buildxClass(), ...credential }));
+      expect(action(result, 'delete-secret')).toBeUndefined();
+    }
   });
 
   it('deletes the Certificate and its Secret during Computer cleanup', () => {

@@ -120,7 +120,7 @@ export class LiveK8sClient implements K8sClient {
         name: 'buildx-client',
         secret: {
           secretName: spec.buildx.secretName,
-          defaultMode: 0o400,
+          defaultMode: 0o440,
           items: [
             { key: 'ca.crt', path: 'ca.crt' },
             { key: 'tls.crt', path: 'tls.crt' },
@@ -164,6 +164,9 @@ export class LiveK8sClient implements K8sClient {
     pod.spec = {
       restartPolicy: 'Always',
       automountServiceAccountToken: spec.automountServiceAccountToken ?? false,
+      ...(spec.buildx ? {
+        securityContext: { fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch' },
+      } : {}),
       containers: [container],
       volumes,
     };
@@ -204,6 +207,8 @@ export class LiveK8sClient implements K8sClient {
           secretName: spec.secretName,
           commonName: spec.commonName,
           usages: ['client auth'],
+          duration: '2160h',
+          renewBefore: '720h',
           privateKey: {
             algorithm: 'ECDSA',
             size: 256,

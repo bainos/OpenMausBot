@@ -485,14 +485,32 @@ describe('LiveK8sClient', () => {
       expect(container.volumeMounts[1]).toEqual({
         name: 'buildx-client', mountPath: '/var/run/secrets/openmausbot/buildx', readOnly: true,
       });
+      expect(body.spec.securityContext).toEqual({ fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch' });
       expect(body.spec.volumes[1].secret).toMatchObject({
         secretName: 'computer-comp-uid-1-buildx',
-        defaultMode: 0o400,
+        defaultMode: 0o440,
         items: [{ key: 'ca.crt' }, { key: 'tls.crt' }, { key: 'tls.key' }],
       });
       expect(container.env).toContainEqual({ name: 'OMB_BUILDX_AMD64_ENDPOINT', value: 'tcp://builder-amd64.delorean:1234' });
       expect(container.env).toContainEqual({ name: 'OMB_BUILDX_ARM64_ENDPOINT', value: 'tcp://builder-arm64.delorean:1234' });
       expect(JSON.stringify(body)).not.toContain('secretKeyRef');
+    });
+
+    it('does not make Buildx credentials world-readable', async () => {
+      const core = mockCoreV1Api();
+      const custom = mockCustomObjectsApi();
+      const client = new LiveK8sClient(createKubeConfig(core, custom), 'test-ns');
+      await client.createPod({
+        ...POD_SPEC,
+        buildx: {
+          secretName: 'computer-comp-uid-1-buildx',
+          endpoints: { amd64: 'tcp://builder-amd64.delorean:1234', arm64: 'tcp://builder-arm64.delorean:1234' },
+        },
+      });
+      const body = (core._calls[0].args as any).body;
+      expect(body.spec.securityContext.fsGroup).toBe(1000);
+      expect(body.spec.volumes[1].secret.defaultMode & 0o007).toBe(0);
+      expect(body.spec.volumes[1].secret.defaultMode & 0o040).toBe(0o040);
     });
 
     it('writes the Computer UID literally for S3 drift comparison', async () => {
@@ -534,6 +552,8 @@ describe('LiveK8sClient', () => {
       expect((call.args as any).body.spec).toMatchObject({
         secretName: 'computer-comp-uid-1-buildx',
         usages: ['client auth'],
+        duration: '2160h',
+        renewBefore: '720h',
         privateKey: { algorithm: 'ECDSA', size: 256, rotationPolicy: 'Always' },
       });
       expect(JSON.stringify(call.args)).not.toMatch(/tls\.key|ca\.key|PRIVATE KEY/);

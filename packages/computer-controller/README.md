@@ -143,18 +143,20 @@ into the workspace.  The root lockfile will then include
 - **Env propagation**: `OMB_COMPUTER_GATEWAY_TOKEN_SHA256` is set from `spec.gatewayTokenHash`
 - **Security (PVC mode)**: `automountServiceAccountToken: false`; no Secret volumes or Secret RBAC
 - **Security (S3 mode)**: `automountServiceAccountToken: true`; `serviceAccountName` from `spec.persistence.s3.serviceAccountName`; S3 env vars injected
-- **Security (Buildx)**: cert-manager owns key generation and signing. The controller reads no Secret data and mounts the issued credential read-only outside the workspace. See `deploy/kubernetes/builders/README.md`.
+- **Security (Buildx)**: cert-manager owns key generation and signing. The controller reads no Secret data and mounts the issued credential read-only outside the workspace with mode 0440 and `fsGroup: 1000` for `cua`. See `deploy/kubernetes/builders/README.md`.
 
 ## Remote Buildx credentials
 
 When `spec.buildx` is present, reconciliation creates a per-Computer
 cert-manager Certificate before creating the Pod. The Certificate uses only
-`client auth`, an ECDSA P-256 key, and `rotationPolicy: Always`. Its Secret is
-mounted at `/var/run/secrets/openmausbot/buildx`; `OMB_BUILDX_AMD64_ENDPOINT`,
+`client auth`, an ECDSA P-256 key, a 90-day duration with renewal after 60
+days, and `rotationPolicy: Always`. Its Secret is mounted at
+`/var/run/secrets/openmausbot/buildx`; `OMB_BUILDX_AMD64_ENDPOINT`,
 `OMB_BUILDX_ARM64_ENDPOINT`, and `OMB_BUILDX_TLS_DIR` contain no credential
 material. The Pod is withheld until the Certificate is Ready and the Secret's
-`cert-manager.io/certificate-name` annotation matches. Deleting the Computer
-deletes both resources.
+`cert-manager.io/certificate-name` annotation and Certificate owner reference
+match. Deleting the Computer deletes both resources only after that ownership
+and annotation check; an unrelated same-named Secret is preserved.
 
 ## S3 environment variables
 

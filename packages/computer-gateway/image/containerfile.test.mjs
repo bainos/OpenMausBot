@@ -179,6 +179,8 @@ describe("Gateway additions", () => {
     const wrapper = readFileSync(new URL("remote-buildx.sh", import.meta.url), "utf8");
     assert.ok(wrapper.includes("--driver remote"));
     assert.ok(!wrapper.includes("--driver kubernetes"));
+    assert.ok(wrapper.includes("create_builder --append"));
+    assert.ok(wrapper.includes("platform=linux/amd64,linux/arm64"));
     assert.ok(wrapper.includes('DOCKER_CONFIG="$config_dir"'));
   });
 

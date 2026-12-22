@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { renderKustomization, validateBuilderImageDigest } from "./render.mjs";
+import { renderKustomization, validateBuilderImageDigest, validateControllerImageDigest } from "./render.mjs";
 import { validateImagePins } from "./validate-pins.mjs";
 
 const builderDir = dirname(fileURLToPath(import.meta.url));
 const containerfile = readFileSync(join(builderDir, "image", "Containerfile"), "utf8");
 const template = readFileSync(join(builderDir, "kustomization.yaml.tmpl"), "utf8");
 const digest = `sha256:${"a".repeat(64)}`;
+const controllerDigest = `sha256:${"b".repeat(64)}`;
 
 test("builder image digest requires a complete lowercase SHA256", () => {
   assert.equal(validateBuilderImageDigest(digest), digest);
@@ -19,10 +20,13 @@ test("builder image digest requires a complete lowercase SHA256", () => {
 });
 
 test("kustomization rendering substitutes only a validated digest", () => {
-  const rendered = renderKustomization(template, digest);
+  const rendered = renderKustomization(template, digest, controllerDigest);
   assert.match(rendered, new RegExp(`digest: ${digest}`));
-  assert.doesNotMatch(rendered, /\$\{BUILDER_IMAGE_DIGEST\}/);
-  assert.throws(() => renderKustomization("digest: fixed", digest), /missing BUILDER_IMAGE_DIGEST/);
+  assert.match(rendered, new RegExp(`digest: ${controllerDigest}`));
+  assert.doesNotMatch(rendered, /\$\{(BUILDER|CONTROLLER)_IMAGE_DIGEST\}/);
+  assert.throws(() => renderKustomization("digest: fixed", digest, controllerDigest), /missing BUILDER_IMAGE_DIGEST/);
+  assert.throws(() => renderKustomization(template, digest, "latest"), /CONTROLLER_IMAGE_DIGEST/);
+  assert.equal(validateControllerImageDigest(controllerDigest), controllerDigest);
 });
 
 test("committed BuildKit and ECR helper pins pass offline validation", () => {

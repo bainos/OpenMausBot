@@ -461,6 +461,7 @@ export async function readCertificateOrAbsent(
   namespace: string,
 ): Promise<{
   exists: boolean;
+  uid?: string;
   controllerOwnerUid?: string;
   ready?: boolean;
   secretName?: string;
@@ -477,7 +478,7 @@ export async function readCertificateOrAbsent(
       plural: 'certificates',
       name,
     }) as {
-      metadata?: { ownerReferences?: Array<{ controller?: boolean; uid?: string }> };
+      metadata?: { uid?: string; ownerReferences?: Array<{ controller?: boolean; uid?: string }> };
       spec?: {
         secretName?: string;
         commonName?: string;
@@ -489,6 +490,7 @@ export async function readCertificateOrAbsent(
     const ready = certificate.status?.conditions?.find((condition) => condition.type === 'Ready')?.status === 'True';
     return {
       exists: true,
+      uid: certificate.metadata?.uid,
       controllerOwnerUid: controllerRef?.uid,
       ready,
       secretName: certificate.spec?.secretName,
@@ -507,12 +509,22 @@ export async function readSecretOrAbsent(
   core: k8s.CoreV1Api,
   name: string,
   namespace: string,
-): Promise<{ exists: boolean; certificateName?: string }> {
+): Promise<{
+  exists: boolean;
+  certificateName?: string;
+  certificateOwnerName?: string;
+  certificateOwnerUid?: string;
+}> {
   try {
     const secret = await core.readNamespacedSecret({ name, namespace });
+    const certificateOwner = secret.metadata?.ownerReferences?.find((ref) =>
+      ref.apiVersion === 'cert-manager.io/v1' && ref.kind === 'Certificate' && ref.controller === true,
+    );
     return {
       exists: true,
       certificateName: secret.metadata?.annotations?.['cert-manager.io/certificate-name'],
+      certificateOwnerName: certificateOwner?.name,
+      certificateOwnerUid: certificateOwner?.uid,
     };
   } catch (err: unknown) {
     if (is404Error(err)) return { exists: false };

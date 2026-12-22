@@ -3,9 +3,19 @@ kind: Kustomization
 namespace: delorean
 resources:
   - serviceaccount.yaml
+  - pki.yaml
   - deployments.yaml
   - services.yaml
+  - controller/computerclasses.yaml
+  - controller/computers.yaml
+  - controller/service_account.yaml
+  - controller/role.yaml
+  - controller/role_binding.yaml
+  - controller/deployment.yaml
 images:
   - name: moby/buildkit
     newName: 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot
     digest: ${BUILDER_IMAGE_DIGEST}
+  - name: ghcr.io/openmausbot/computer-controller
+    newName: 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot/controller
+    digest: ${CONTROLLER_IMAGE_DIGEST}
