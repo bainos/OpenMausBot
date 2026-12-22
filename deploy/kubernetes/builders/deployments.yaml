@@ -25,6 +25,8 @@ spec:
     spec:
       serviceAccountName: mxm-tf-syst-openmausbot-builder-dev
       automountServiceAccountToken: true
+      shareProcessNamespace: true
+      restartPolicy: Always
       containers:
         - name: buildkitd
           image: moby/buildkit
@@ -58,6 +60,24 @@ spec:
               memory: 8Gi
           securityContext:
             privileged: true
+          volumeMounts:
+            - name: server-tls
+              mountPath: /etc/buildkit/tls
+              readOnly: true
+        - name: tls-refresh
+          image: moby/buildkit
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/restart-buildkitd-on-tls-change.sh"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: server-tls
               mountPath: /etc/buildkit/tls
@@ -102,6 +122,8 @@ spec:
     spec:
       serviceAccountName: mxm-tf-syst-openmausbot-builder-dev
       automountServiceAccountToken: true
+      shareProcessNamespace: true
+      restartPolicy: Always
       containers:
         - name: buildkitd
           image: moby/buildkit
@@ -135,6 +157,24 @@ spec:
               memory: 8Gi
           securityContext:
             privileged: true
+          volumeMounts:
+            - name: server-tls
+              mountPath: /etc/buildkit/tls
+              readOnly: true
+        - name: tls-refresh
+          image: moby/buildkit
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/restart-buildkitd-on-tls-change.sh"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
           volumeMounts:
             - name: server-tls
               mountPath: /etc/buildkit/tls

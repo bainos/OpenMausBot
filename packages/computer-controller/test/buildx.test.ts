@@ -33,12 +33,13 @@ function readyCredential(): Pick<ObservedState, 'certificate' | 'secret'> {
       issuerName: 'openmausbot-buildkit-ca',
       issuerKind: 'Issuer',
       issuerGroup: 'cert-manager.io',
+      secretIdentityUid: 'certificate-uid-1',
     },
     secret: {
       exists: true,
       certificateName: CREDENTIAL_NAME,
-      certificateOwnerName: CREDENTIAL_NAME,
-      certificateOwnerUid: 'certificate-uid-1',
+      certificateUid: 'certificate-uid-1',
+      computerUid: UID,
     },
   };
 }
@@ -70,6 +71,31 @@ describe('per-Computer Buildx credentials', () => {
     const result = reconcile(makeObservedState({ computerClass: buildxClass(), ...pending }));
     expect(action(result, 'create-pod')).toBeUndefined();
     expect(action(result, 'patch-status')).toMatchObject({ status: { phase: 'Pending' } });
+  });
+
+  it('binds the Secret to the Certificate UID before using it', () => {
+    const credential = readyCredential();
+    credential.certificate.secretIdentityUid = undefined;
+    const result = reconcile(makeObservedState({ computerClass: buildxClass(), ...credential }));
+    expect(action(result, 'patch-certificate-identity')).toMatchObject({ certificateUid: 'certificate-uid-1' });
+    expect(action(result, 'create-pod')).toBeUndefined();
+  });
+
+  it('uses the default cert-manager Secret without a Certificate ownerReference', () => {
+    const credential = readyCredential();
+    expect(credential.secret.certificateOwnerName).toBeUndefined();
+    expect(credential.secret.certificateOwnerUid).toBeUndefined();
+    const result = reconcile(makeObservedState({ computerClass: buildxClass(), ...credential }));
+    expect(action(result, 'create-pod')).toBeDefined();
+    expect(action(result, 'patch-status')).toMatchObject({ status: { phase: 'Pending' } });
+  });
+
+  it('accepts an optional matching Certificate ownerReference', () => {
+    const credential = readyCredential();
+    credential.secret.certificateOwnerName = CREDENTIAL_NAME;
+    credential.secret.certificateOwnerUid = 'certificate-uid-1';
+    const result = reconcile(makeObservedState({ computerClass: buildxClass(), ...credential }));
+    expect(action(result, 'create-pod')).toBeDefined();
   });
 
   it('mounts only the issued credential and non-secret endpoints once ready', () => {
@@ -140,8 +166,12 @@ describe('per-Computer Buildx credentials', () => {
   it('refuses to delete a same-named Secret without cert-manager ownership and annotation', () => {
     for (const mutate of [
       (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateName = 'another-certificate'; },
-      (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateOwnerName = 'another-certificate'; },
-      (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateOwnerUid = 'another-certificate-uid'; },
+      (credential: ReturnType<typeof readyCredential>) => { credential.secret.computerUid = 'another-computer-uid'; },
+      (credential: ReturnType<typeof readyCredential>) => { credential.secret.certificateUid = 'another-certificate-uid'; },
+      (credential: ReturnType<typeof readyCredential>) => {
+        credential.secret.certificateOwnerName = CREDENTIAL_NAME;
+        credential.secret.certificateOwnerUid = 'another-certificate-uid';
+      },
     ]) {
       const credential = readyCredential();
       mutate(credential);

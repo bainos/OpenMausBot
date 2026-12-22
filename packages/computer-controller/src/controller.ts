@@ -238,6 +238,9 @@ export class Controller {
       case 'create-certificate':
         await this.client.createCertificate(action.certificate);
         break;
+      case 'patch-certificate-identity':
+        await this.client.patchCertificateIdentity(`${childName}-buildx`, namespace, uid, action.certificateUid);
+        break;
       case 'delete-certificate':
         await this.client.deleteCertificate(`${childName}-buildx`, namespace);
         break;
@@ -469,6 +472,7 @@ export async function readCertificateOrAbsent(
   issuerName?: string;
   issuerKind?: string;
   issuerGroup?: string;
+  secretIdentityUid?: string;
 }> {
   try {
     const certificate = await customObjects.getNamespacedCustomObject({
@@ -483,6 +487,7 @@ export async function readCertificateOrAbsent(
         secretName?: string;
         commonName?: string;
         issuerRef?: { name?: string; kind?: string; group?: string };
+        secretTemplate?: { annotations?: Record<string, string> };
       };
       status?: { conditions?: Array<{ type?: string; status?: string }> };
     };
@@ -498,6 +503,7 @@ export async function readCertificateOrAbsent(
       issuerName: certificate.spec?.issuerRef?.name,
       issuerKind: certificate.spec?.issuerRef?.kind,
       issuerGroup: certificate.spec?.issuerRef?.group,
+      secretIdentityUid: certificate.spec?.secretTemplate?.annotations?.['mausbot.io/certificate-uid'],
     };
   } catch (err: unknown) {
     if (is404Error(err)) return { exists: false };
@@ -514,6 +520,8 @@ export async function readSecretOrAbsent(
   certificateName?: string;
   certificateOwnerName?: string;
   certificateOwnerUid?: string;
+  certificateUid?: string;
+  computerUid?: string;
 }> {
   try {
     const secret = await core.readNamespacedSecret({ name, namespace });
@@ -525,6 +533,8 @@ export async function readSecretOrAbsent(
       certificateName: secret.metadata?.annotations?.['cert-manager.io/certificate-name'],
       certificateOwnerName: certificateOwner?.name,
       certificateOwnerUid: certificateOwner?.uid,
+      certificateUid: secret.metadata?.annotations?.['mausbot.io/certificate-uid'],
+      computerUid: secret.metadata?.annotations?.['mausbot.io/computer-uid'],
     };
   } catch (err: unknown) {
     if (is404Error(err)) return { exists: false };

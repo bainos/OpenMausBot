@@ -23,6 +23,7 @@ export interface K8sClient {
   createService(spec: ServiceSpec): Promise<void>;
   createPod(spec: PodSpec): Promise<void>;
   createCertificate(spec: CertificateSpec): Promise<void>;
+  patchCertificateIdentity(name: string, namespace: string, computerUid: string, certificateUid: string): Promise<void>;
   deleteCertificate(name: string, namespace: string): Promise<void>;
   deleteSecret(name: string, namespace: string): Promise<void>;
   deletePod(name: string, namespace: string): Promise<void>;
@@ -40,6 +41,7 @@ export type Action =
   | { kind: 'create-service'; service: ServiceSpec }
   | { kind: 'create-pod'; pod: PodSpec }
   | { kind: 'create-certificate'; certificate: CertificateSpec }
+  | { kind: 'patch-certificate-identity'; certificateUid: string }
   | { kind: 'delete-certificate' }
   | { kind: 'delete-secret' }
   | { kind: 'delete-pod' }
@@ -169,6 +171,7 @@ export interface ObservedChildCertificate {
   issuerName?: string;
   issuerKind?: string;
   issuerGroup?: string;
+  secretIdentityUid?: string;
 }
 
 export interface ObservedChildSecret {
@@ -176,6 +179,8 @@ export interface ObservedChildSecret {
   certificateName?: string;
   certificateOwnerName?: string;
   certificateOwnerUid?: string;
+  certificateUid?: string;
+  computerUid?: string;
 }
 
 export interface ObservedChildService {
@@ -713,11 +718,18 @@ function reconcileRunning(
 
 function isManagedBuildxSecret(state: ObservedState, uid: string): boolean {
   const name = buildxCredentialName(uid);
-  if (!state.secret.exists || state.secret.certificateName !== name || state.secret.certificateOwnerName !== name) {
+  if (!state.secret.exists || state.secret.certificateName !== name ||
+    state.secret.computerUid !== uid || !state.secret.certificateUid) {
     return false;
   }
-  if (!state.certificate.exists) return true;
-  return isOwnedByUs(state.certificate.controllerOwnerUid, uid) &&
+  if (!state.certificate.exists) {
+    return state.secret.certificateOwnerName === undefined || state.secret.certificateOwnerName === name;
+  }
+  if (!isOwnedByUs(state.certificate.controllerOwnerUid, uid) || state.secret.certificateUid !== state.certificate.uid) {
+    return false;
+  }
+  if (state.secret.certificateOwnerName === undefined) return true;
+  return state.secret.certificateOwnerName === name &&
     state.certificate.uid !== undefined &&
     state.secret.certificateOwnerUid === state.certificate.uid;
 }
@@ -757,6 +769,13 @@ function reconcileBuildxCredential(
     if (isManagedBuildxSecret(state, uid)) actions.push({ kind: 'delete-secret' });
     if (state.pod.exists && isOwnedByUs(state.pod.controllerOwnerUid, uid)) actions.push({ kind: 'delete-pod' });
     return pending('BuildxCredentialPending', 'Recreating the Buildx client certificate after issuer drift');
+  }
+  if (!state.certificate.uid) {
+    return pending('BuildxCredentialPending', 'Waiting for the Buildx Certificate resource identity');
+  }
+  if (state.certificate.secretIdentityUid !== state.certificate.uid) {
+    actions.push({ kind: 'patch-certificate-identity', certificateUid: state.certificate.uid });
+    return pending('BuildxCredentialPending', 'Binding the Buildx Secret to the Certificate UID');
   }
   if (!state.certificate.ready) {
     return pending('BuildxCredentialPending', 'Waiting for cert-manager to issue the Buildx client certificate');

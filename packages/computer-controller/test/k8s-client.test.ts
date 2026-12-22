@@ -551,12 +551,32 @@ describe('LiveK8sClient', () => {
       expect(call.method).toBe('createNamespacedCustomObject');
       expect((call.args as any).body.spec).toMatchObject({
         secretName: 'computer-comp-uid-1-buildx',
+        secretTemplate: { annotations: { 'mausbot.io/computer-uid': 'comp-uid-1' } },
         usages: ['client auth'],
         duration: '2160h',
         renewBefore: '720h',
         privateKey: { algorithm: 'ECDSA', size: 256, rotationPolicy: 'Always' },
       });
       expect(JSON.stringify(call.args)).not.toMatch(/tls\.key|ca\.key|PRIVATE KEY/);
+    });
+
+    it('patches the Certificate UID into the native cert-manager Secret template', async () => {
+      const core = mockCoreV1Api();
+      const custom = mockCustomObjectsApi();
+      const client = new LiveK8sClient(createKubeConfig(core, custom), 'test-ns');
+      await client.patchCertificateIdentity('computer-comp-uid-1-buildx', 'test-ns', 'comp-uid-1', 'certificate-uid-1');
+      const call = custom._calls[0];
+      expect(call.method).toBe('patchNamespacedCustomObject');
+      expect((call.args as any).body).toEqual([{
+        op: 'add',
+        path: '/spec/secretTemplate',
+        value: {
+          annotations: {
+            'mausbot.io/computer-uid': 'comp-uid-1',
+            'mausbot.io/certificate-uid': 'certificate-uid-1',
+          },
+        },
+      }]);
     });
   });
 });

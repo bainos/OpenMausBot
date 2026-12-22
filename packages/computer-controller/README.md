@@ -154,9 +154,13 @@ days, and `rotationPolicy: Always`. Its Secret is mounted at
 `/var/run/secrets/openmausbot/buildx`; `OMB_BUILDX_AMD64_ENDPOINT`,
 `OMB_BUILDX_ARM64_ENDPOINT`, and `OMB_BUILDX_TLS_DIR` contain no credential
 material. The Pod is withheld until the Certificate is Ready and the Secret's
-`cert-manager.io/certificate-name` annotation and Certificate owner reference
-match. Deleting the Computer deletes both resources only after that ownership
-and annotation check; an unrelated same-named Secret is preserved.
+`cert-manager.io/certificate-name`, `mausbot.io/computer-uid`, and
+`mausbot.io/certificate-uid` annotations match. The controller patches the
+Certificate UID into its `secretTemplate` before using the Secret. A
+Certificate ownerReference is optional; when present its name and Certificate
+UID must match too, so default cert-manager installations work
+without `--enable-certificate-owner-ref`. Deleting the Computer deletes both
+resources only after those checks; an unrelated same-named Secret is preserved.
 
 ## S3 environment variables
 

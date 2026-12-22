@@ -27,6 +27,7 @@ const pki = readFileSync(join(builderDir, "pki.yaml"), "utf8");
 const kustomization = readFileSync(join(builderDir, "kustomization.yaml.tmpl"), "utf8");
 const containerfile = readFileSync(join(builderDir, "image", "Containerfile"), "utf8");
 const invocation = readFileSync(join(builderDir, "../../../packages/computer-gateway/image/remote-buildx.sh"), "utf8");
+const renewal = readFileSync(join(builderDir, "image", "restart-buildkitd-on-tls-change.sh"), "utf8");
 const readme = readFileSync(join(builderDir, "README.md"), "utf8");
 const builderManifests = `${serviceAccount}\n${deployments}\n${services}\n${pki}`;
 
@@ -52,6 +53,11 @@ assert((services.match(/port: 1234/g) || []).length === 2, "both Services expose
 assert((deployments.match(/serviceAccountName: mxm-tf-syst-openmausbot-builder-dev/g) || []).length === 2, "both builders use the dedicated ServiceAccount");
 assert((deployments.match(/cpu: "4"/g) || []).length === 2 && (deployments.match(/memory: 8Gi/g) || []).length === 2, "both builders have CPU and memory limits");
 assert((deployments.match(/unix:\/\/\/run\/buildkit\/buildkitd\.sock/g) || []).length === 2, "local readiness socket remains available");
+assert((deployments.match(/shareProcessNamespace: true/g) || []).length === 2, "TLS sidecars share the buildkitd process namespace");
+assert((deployments.match(/restartPolicy: Always/g) || []).length === 2, "buildkitd restarts after a renewal signal");
+assert((deployments.match(/name: tls-refresh/g) || []).length === 2, "each builder has its own renewal sidecar");
+assert((deployments.match(/restart-buildkitd-on-tls-change\.sh/g) || []).length === 2, "renewal sidecars run the declared watcher");
+assert((deployments.match(/memory: 128Mi/g) || []).length === 2, "renewal sidecars have resource limits");
 assert((deployments.match(/--tlscacert/g) || []).length === 2, "both builders require a client CA");
 assert((deployments.match(/--tlscert/g) || []).length === 2 && (deployments.match(/--tlskey/g) || []).length === 2, "both builders have server TLS credentials");
 assert(!/network\.host|allow-insecure-entitlement|hostNetwork|mxm-engineers-admin|kube-builder/.test(builderManifests), "no insecure entitlement or shared builder mutation");
@@ -69,6 +75,11 @@ assert(containerfile.startsWith("FROM moby/buildkit@sha256:806a47f64ca083ba57299
 assert(containerfile.includes("ARG ECR_HELPER_VERSION=0.12.0"), "ECR helper version is pinned");
 assert(containerfile.includes("sha256sum -c"), "downloaded helper is checksum verified");
 assert(containerfile.includes('{"credsStore":"ecr-login"}'), "Docker config uses only the ECR credential helper");
+assert(containerfile.includes("COPY restart-buildkitd-on-tls-change.sh /usr/local/bin/restart-buildkitd-on-tls-change.sh"), "pinned builder image contains the renewal watcher");
+assert(renewal.includes("sha256sum \"$tls_dir/ca.crt\" \"$tls_dir/tls.crt\" \"$tls_dir/tls.key\""), "watcher fingerprints CA and server credentials");
+assert(renewal.includes("pkill -x buildkitd") && !renewal.includes("pkill -f"), "watcher terminates only buildkitd");
+assert(renewal.includes('current="$next"'), "successful restart advances the renewal fingerprint");
+assert(!/reloader|stakater/i.test(`${deployments}\n${renewal}\n${kustomization}`), "renewal needs no external Reloader");
 assert(invocation.includes("--driver remote"), "Buildx invocation uses the remote driver");
 assert(!invocation.includes("--driver kubernetes"), "Buildx cannot create Kubernetes workloads");
 assert(invocation.includes('DOCKER_CONFIG="$config_dir"') && invocation.includes("mktemp"), "Buildx client state is temporary and outside the workspace");
@@ -89,7 +100,7 @@ try {
   rmSync(renderFixture, { recursive: true, force: true });
 }
 assert(!/\$\{(BUILDER|CONTROLLER)_IMAGE_DIGEST\}/.test(rendered), "render leaves no image digest placeholders");
-assert((rendered.match(new RegExp(`image: 620712484131\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/syst/openmausbot@${digest}`, "g")) || []).length === 2, "both rendered builders use the exact ECR image digest");
+assert((rendered.match(new RegExp(`image: 620712484131\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/syst/openmausbot@${digest}`, "g")) || []).length === 4, "builder and renewal sidecar images use the exact ECR digest");
 assert(rendered.includes(`image: 620712484131.dkr.ecr.us-east-1.amazonaws.com/syst/openmausbot/controller@${controllerDigest}`), "controller uses its approved image digest");
 assert(!rendered.includes("image: moby/buildkit"), "render cannot deploy the stock BuildKit image");
 assert(rendered.includes("kind: ServiceAccount") && rendered.includes("kind: Service"), "render includes identity and Services");

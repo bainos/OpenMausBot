@@ -41,9 +41,11 @@ SHA256 files:
 - arm64: `5bdd30fb6c7a92462f5b454cce1aa906ca7926a6c2e39efad9613a7bf7661fac`
   (`https://amazon-ecr-credential-helper-releases.s3.us-east-2.amazonaws.com/0.12.0/linux-arm64/docker-credential-ecr-login.sha256`)
 
-Run `node deploy/kubernetes/builders/validate-pins.mjs` for the offline drift
-check. This validates repository pins, not upstream signature provenance or
-the derived image's vulnerability status.
+The image build context is `deploy/kubernetes/builders/image`, which also
+contains the renewal watcher copied into the image. Run `node
+deploy/kubernetes/builders/validate-pins.mjs` for the offline drift check.
+This validates repository pins, not upstream signature provenance or the
+derived image's vulnerability status.
 
 ## mTLS contract
 
@@ -53,11 +55,19 @@ per builder. The CA Certificate renews one year before its ten-year expiry
 without rotating its key, preserving the trust anchor; server Certificates
 renew after 60 days of their 90-day duration and rotate their ECDSA P-256 keys.
 No manual PKI or pre-existing server Secret is required. cert-manager itself
-remains a cluster prerequisite.
+remains a cluster prerequisite, but its nondefault certificate-owner-reference
+flag is not required.
 
 Each Deployment mounts its cert-manager-managed Secret, projects exactly
 `ca.crt`, `tls.crt`, and `tls.key` read-only with mode 0400 for root-running
-`buildkitd`, and starts with `--tlscacert`, `--tlscert`, and `--tlskey`:
+`buildkitd`, and starts with `--tlscacert`, `--tlscert`, and `--tlskey`.
+Because `buildkitd` reads these files only at startup, each Pod also runs a
+`tls-refresh` sidecar from the same pinned image. With the Pod's shared process
+namespace, the sidecar fingerprints all three files every 30 seconds and, on a
+change, terminates only the `buildkitd` process. The Deployment's
+`restartPolicy: Always` starts it again with the renewed mounted credentials;
+the sidecar retries until the termination signal succeeds. This requires no external
+Reloader or annotation controller.
 
 - `openmausbot-buildkit-amd64-server-tls`
 - `openmausbot-buildkit-arm64-server-tls`
@@ -110,10 +120,15 @@ root-owned mode 0440 and the Pod uses `fsGroup: 1000`, allowing the `cua` user
 and group to read them without world access. A new Computer therefore needs no
 human certificate step.
 
-Stopping a Computer retains its credential for restart. Deleting it deletes
-the Certificate and credential Secret only when the Secret has both the
-cert-manager Certificate owner reference and matching certificate annotation;
-an unrelated same-named Secret is left untouched. Removing `spec.buildx` also
+The Certificate's `secretTemplate` adds `mausbot.io/computer-uid` and, once the
+Certificate has a UID, `mausbot.io/certificate-uid` annotations to the native
+cert-manager certificate-name annotation. Reconciliation requires all three
+annotations and the Certificate's name and Computer ownership; when
+cert-manager optionally supplies a Certificate ownerReference, its name and
+Certificate UID must also match. No installation-wide ownerReference flag is
+needed. Stopping a Computer retains its credential for restart. Deleting it
+deletes the Certificate and credential Secret only after those checks; an
+unrelated same-named Secret is left untouched. Removing `spec.buildx` also
 removes the managed credential and recreates the Pod without access. The
 controller cannot create Secrets and uses no Secret data.
 
@@ -147,6 +162,7 @@ and environment contract.
 
 ```sh
 node --test deploy/kubernetes/builders/pins.test.mjs
+node --test deploy/kubernetes/builders/renewal.test.mjs
 node deploy/kubernetes/builders/verify.mjs
 corepack pnpm --dir packages/computer-controller test
 corepack pnpm --dir packages/computer-controller check
@@ -175,8 +191,9 @@ Kustomize placeholder. Before any live apply or build qualification, record:
 3. Supply-chain approval of the upstream helper checksum evidence, derived
    multi-architecture builder and controller images, full digests, and scans.
 4. cert-manager installation and CRD availability, CA/server/client issuance
-   and renewal, DNS SANs, CA agreement, Secret modes, and rejection of a
-   missing or wrong client certificate. Confirm no plaintext endpoint works.
+   and renewal, DNS SANs, CA agreement, Secret modes, sidecar-driven buildkitd
+   restart with renewed files before expiry, and rejection of a missing or
+   wrong client certificate. Confirm no plaintext endpoint works.
 5. An isolated Computer fixture proving automatic Certificate and Secret
    creation, clone/edit/amd64/arm64 builds, temporary Buildx state cleanup,
    and credential deletion with the Computer. Inspect logs and the workspace

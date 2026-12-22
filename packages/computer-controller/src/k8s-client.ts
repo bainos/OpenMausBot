@@ -205,6 +205,9 @@ export class LiveK8sClient implements K8sClient {
         },
         spec: {
           secretName: spec.secretName,
+          secretTemplate: {
+            annotations: { 'mausbot.io/computer-uid': spec.ownerRef.uid },
+          },
           commonName: spec.commonName,
           usages: ['client auth'],
           duration: '2160h',
@@ -217,6 +220,31 @@ export class LiveK8sClient implements K8sClient {
           issuerRef: spec.issuerRef,
         },
       },
+    });
+  }
+
+  async patchCertificateIdentity(
+    name: string,
+    namespace: string,
+    computerUid: string,
+    certificateUid: string,
+  ): Promise<void> {
+    await this.customObjects.patchNamespacedCustomObject({
+      group: 'cert-manager.io',
+      version: 'v1',
+      namespace,
+      plural: 'certificates',
+      name,
+      body: [{
+        op: 'add',
+        path: '/spec/secretTemplate',
+        value: {
+          annotations: {
+            'mausbot.io/computer-uid': computerUid,
+            'mausbot.io/certificate-uid': certificateUid,
+          },
+        },
+      }],
     });
   }
 

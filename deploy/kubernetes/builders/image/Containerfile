@@ -19,4 +19,7 @@ RUN set -eu; \
     printf '%s\n' '{"credsStore":"ecr-login"}' > /root/.docker/config.json; \
     docker-credential-ecr-login version
 
+COPY restart-buildkitd-on-tls-change.sh /usr/local/bin/restart-buildkitd-on-tls-change.sh
+RUN chmod 0755 /usr/local/bin/restart-buildkitd-on-tls-change.sh
+
 ENV AWS_REGION=us-east-1

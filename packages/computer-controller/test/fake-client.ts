@@ -110,6 +110,10 @@ export class FakeK8sClient implements K8sClient {
     this.certificates.set(this.key(spec.namespace, spec.name), { ...spec });
   }
 
+  async patchCertificateIdentity(name: string, namespace: string, computerUid: string, certificateUid: string): Promise<void> {
+    this.calls.push({ kind: 'patch-certificate-identity', args: { name, namespace, computerUid, certificateUid } });
+  }
+
   async deleteCertificate(name: string, namespace: string): Promise<void> {
     this.calls.push({ kind: 'delete-certificate', args: { name, namespace } });
     this.certificates.delete(this.key(namespace, name));
