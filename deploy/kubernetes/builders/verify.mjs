@@ -125,6 +125,16 @@ assert(rendered.includes(`image: 620712484131.dkr.ecr.us-east-1.amazonaws.com/sy
 assert(!rendered.includes("image: moby/buildkit"), "render cannot deploy the stock BuildKit image");
 assert(rendered.includes("kind: ServiceAccount") && rendered.includes("kind: Service"), "render includes identity and Services");
 assert(rendered.includes("kind: Role\n") && rendered.includes("kind: RoleBinding\n"), "render includes the namespaced computer controller RBAC");
+assert(rendered.includes("name: projects.mausbot.io"), "render includes the Project CRD required by project mode");
+assert(rendered.includes("kind: ServiceAccount\nmetadata:\n  name: legacy-computer-controller"), "render includes the legacy controller ServiceAccount");
+assert(rendered.includes("kind: Role\nmetadata:\n  name: legacy-computer-controller"), "render includes the legacy controller Role");
+assert(rendered.includes("kind: RoleBinding\nmetadata:\n  name: legacy-computer-controller"), "render includes the legacy controller RoleBinding");
+assert(rendered.includes("kind: Deployment\nmetadata:\n  name: legacy-computer-controller"), "render includes the legacy controller Deployment");
+assert(rendered.includes("kind: Deployment\nmetadata:\n  name: computer-controller"), "render includes the project controller Deployment");
+assert(rendered.includes("name: CONTROLLER_MODE\n          value: legacy"), "legacy Deployment preserves legacy reconciliation mode");
+assert(rendered.includes("name: CONTROLLER_MODE\n          value: project"), "project Deployment preserves project reconciliation mode");
+const legacyRole = rendered.split("kind: Role\nmetadata:\n  name: legacy-computer-controller")[1]?.split("\n---\n")[0] ?? "";
+assert(legacyRole.includes("cert-manager.io") && legacyRole.includes("resources:\n  - secrets"), "Buildx Certificate and Secret permissions remain on the legacy Role");
 assert(!/kind: ClusterRole(Binding)?\b/.test(rendered), "render contains no cluster-wide RBAC");
 const roleBinding = rendered.split("kind: RoleBinding\n")[1]?.split("\n---\n")[0] ?? "";
 assert(roleBinding.includes("name: computer-controller") && roleBinding.includes("namespace: delorean"), "controller RoleBinding subject and watch namespace agree");
