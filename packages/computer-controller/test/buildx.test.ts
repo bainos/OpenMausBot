@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { reconcile, type Action, type ObservedState } from '../src/reconciler.js';
-import { makeClass, makeComputer, makeObservedState } from './helpers.js';
+import {
+  reconcileLegacy as reconcile,
+  type LegacyAction as Action,
+  type LegacyObservedState as ObservedState,
+} from '../src/legacy-reconciler.js';
+import { makeClass, makeComputer, makeObservedState } from './legacy-helpers.js';
 
 const UID = 'comp-uid-1';
 const CREDENTIAL_NAME = `computer-${UID}-buildx`;

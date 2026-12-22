@@ -38,13 +38,36 @@ rules:
     verbs:
       - update
       - patch
-  # Core resources
+  - apiGroups:
+      - mausbot.io
+    resources:
+      - projects
+    verbs:
+      - get
+      - list
+      - watch
+      - patch
+      - update
+  - apiGroups:
+      - mausbot.io
+    resources:
+      - projects/status
+    verbs:
+      - get
+      - patch
+      - update
+  - apiGroups:
+      - mausbot.io
+    resources:
+      - projects/finalizers
+    verbs:
+      - update
+      - patch
   - apiGroups:
       - ""
     resources:
       - pods
       - services
-      - persistentvolumeclaims
     verbs:
       - get
       - list
@@ -56,20 +79,28 @@ rules:
   - apiGroups:
       - ""
     resources:
-      - secrets
+      - persistentvolumeclaims
     verbs:
       - get
-      - delete
-  # cert-manager owns key generation and signing; the controller uses only Secret metadata.
+      - list
+      - watch
+      - create
+      - patch
   - apiGroups:
-      - cert-manager.io
+      - ""
     resources:
-      - certificates
+      - serviceaccounts
     verbs:
       - get
       - create
-      - patch
-      - delete
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+    verbs:
+      - get
+      - create
   # Networking
   - apiGroups:
       - networking.k8s.io
